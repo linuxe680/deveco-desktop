@@ -144,6 +144,18 @@ def test_glass(page):
     page.wait_for_timeout(100)
     calls = page.evaluate("window.__invokes.filter(x => x.cmd === 'set_font_prefs')")
     check(bool(calls) and calls[-1]["args"]["uiFont"] == "JetBrains Mono", "字体偏好调用 set_font_prefs")
+    page.click("#btn-version-info")
+    check("DevEco Code v0.2.0" in page.inner_text("#sv2-toast"), "版本信息按钮展示真实版本")
+
+    # 自定义快捷键同步到 Rust
+    page.click('[data-tab="shortcuts"]')
+    page.wait_for_timeout(100)
+    page.click('[data-kbd="newSession"]')
+    page.keyboard.press("Control+Shift+K")
+    page.wait_for_timeout(120)
+    kb_calls = page.evaluate("window.__invokes.filter(x => x.cmd === 'set_keybindings')")
+    check(bool(kb_calls) and kb_calls[-1]["args"]["keymap"].get("newSession") == "Mod+Shift+K",
+          "自定义快捷键调用 set_keybindings")
 
     # 附件选择与发送 payload
     page.evaluate("window.__devecoSettingsToggle()")
@@ -187,6 +199,39 @@ def test_diagnostics(page):
     page2.close()
 
 
+def test_pagination(page):
+    print("[pagination & url action]")
+    p3 = page.context.new_page()
+    p3.add_init_script(INIT_JS)
+    def handler(route):
+        url = route.request.url
+        if "/session?limit" in url:
+            n = int(re.search(r"limit=(\d+)", url).group(1))
+            body = [{"id": f"ses-{i}", "title": f"Session {i}", "time": {"updated": 9999999999999 - i}}
+                    for i in range(min(n, 120))]
+        elif "/global/health" in url:
+            body = {"healthy": True, "version": "0.3.1"}
+        elif "/config/providers" in url or "/config" in url:
+            body = {"model": "demo/m", "providers": []}
+        elif "/file?path" in url:
+            body = TREE
+        else:
+            body = []
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    p3.route(re.compile(r"http://127\.0\.0\.1:\d+/.*"), handler)
+    p3.goto((FRONTEND / "glass.html").as_uri() + "?port=4096&action=files")
+    p3.wait_for_timeout(350)
+    check(p3.locator("#session-list .session-item").count() == 100, "首屏加载 100 条会话")
+    check(p3.locator("#btn-load-more").count() == 1, "存在更多会话时显示加载更多")
+    check(not p3.locator("#inspector").is_hidden(), "URL action=files 自动打开文件抽屉")
+    p3.click("#btn-load-more")
+    p3.wait_for_timeout(250)
+    check(p3.locator("#session-list .session-item").count() == 120, "点击加载更多获取全部 120 条")
+    check(p3.locator("#btn-load-more").count() == 0, "加载完毕后隐藏加载更多按钮")
+    p3.close()
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -197,6 +242,7 @@ def main():
         try:
             test_glass(page)
             test_diagnostics(page)
+            test_pagination(page)
             check(not errors, f"无 JS 运行时异常（实际: {errors}）")
         finally:
             browser.close()

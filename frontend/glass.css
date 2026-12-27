@@ -505,6 +505,8 @@ html[data-theme="light"] .topbar { background: linear-gradient(180deg, rgba(255,
 .diff-file .d-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-add { color: var(--ok); } .diff-del { color: var(--err); }
 .diff-patch { max-height: 320px; overflow: auto; padding: 8px 10px; border-top: 1px solid var(--glass-border); font: 11.5px/1.6 var(--font-mono); white-space: pre; color: var(--text-dim); }
+.load-more { width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--glass-border); border-radius: 8px; background: transparent; color: var(--side-dim); font: 11.5px/1.4 var(--font-sans); cursor: pointer; }
+.load-more:hover { color: var(--accent); border-color: var(--accent); background: var(--side-hover); }
 .inspector-tools { display: flex; align-items: center; gap: 6px; }
 .inspector-tools .chip-btn { padding: 4px 9px; font-size: 11px; }
 .diff-line { display: flex; gap: 6px; white-space: pre-wrap; word-break: break-word; padding: 0 4px; }

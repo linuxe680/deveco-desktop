@@ -92,12 +92,18 @@ fn official_url(state: &AppState, port: u16) -> String {
 }
 
 /// 仅注入官方后端页面：限定本机回环地址与候选端口白名单，端口自动顺延后仍生效。
-fn init_script(allowed_ports: &[u16], ui_font: Option<&str>, mono_font: Option<&str>) -> String {
+fn init_script(
+    allowed_ports: &[u16],
+    ui_font: Option<&str>,
+    mono_font: Option<&str>,
+    keymap: &serde_json::Value,
+) -> String {
     let css =
         serde_json::to_string(include_str!("../custom-ui.css")).unwrap_or_else(|_| "\"\"".into());
     let font_css = serde_json::to_string(&font_override_css(ui_font, mono_font))
         .unwrap_or_else(|_| "\"\"".into());
     let ports = serde_json::to_string(allowed_ports).unwrap_or_else(|_| "[]".into());
+    let keymap_json = serde_json::to_string(keymap).unwrap_or_else(|_| "{}".into());
     let mod_key = if cfg!(target_os = "macos") {
         "metaKey:true"
     } else {
@@ -105,7 +111,7 @@ fn init_script(allowed_ports: &[u16], ui_font: Option<&str>, mono_font: Option<&
     };
     format!(
         r#"(function(){{
-  var ALLOWED_PORTS={ports}, MOD_KEY={{{mod_key}}};
+  var ALLOWED_PORTS={ports}, MOD_KEY={{{mod_key}}}, KEYMAP={keymap_json};
   var css={css}, FONT_CSS={font_css};
   function isBackend(){{
     if(location.protocol!=="http:")return false;
@@ -168,7 +174,30 @@ fn init_script(allowed_ports: &[u16], ui_font: Option<&str>, mono_font: Option<&
     b.onclick=function(){{window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke("switch_ui",{{mode:"glass"}});}};
     document.body.appendChild(b);
   }}
-  document.addEventListener("DOMContentLoaded",function(){{apply();addSwitch();openOfficialSettings();}});
+  function matchSpec(e,spec){{
+    if(typeof spec!=="string"||!spec)return false;
+    var parts=spec.split("+"),key=parts.pop().toLowerCase();
+    var wantMod=parts.indexOf("Mod")>=0,wantShift=parts.indexOf("Shift")>=0,wantAlt=parts.indexOf("Alt")>=0;
+    var mod=MOD_KEY.ctrlKey?e.ctrlKey:e.metaKey;
+    return (e.key||"").toLowerCase()===key&&wantMod===mod&&wantShift===e.shiftKey&&wantAlt===e.altKey;
+  }}
+  function bindKeys(){{
+    if(!isBackend()||window.__devecoKeysBound)return;
+    window.__devecoKeysBound=true;
+    document.addEventListener("keydown",function(e){{
+      if(!isBackend()||!KEYMAP||typeof KEYMAP!=="object")return;
+      for(var action in KEYMAP){{
+        if(matchSpec(e,KEYMAP[action])){{
+          e.preventDefault();e.stopPropagation();
+          window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke("switch_ui",{{mode:"glass",action:action}});
+          return;
+        }}
+      }}
+    }},true);
+  }}
+  window.__devecoKeymapUpdated=function(next){{KEYMAP=next&&typeof next==="object"?next:{{}};}};
+  bindKeys();
+  document.addEventListener("DOMContentLoaded",function(){{apply();addSwitch();openOfficialSettings();bindKeys();}});
   window.addEventListener("load",function(){{apply();addSwitch();openOfficialSettings();}});
   var ticks=0,timer=setInterval(function(){{apply();addSwitch();openOfficialSettings();if(++ticks>40)clearInterval(timer);}},150);
   if(document.documentElement){{new MutationObserver(function(){{apply();addSwitch();openOfficialSettings();}}).observe(document.documentElement,{{childList:true,attributes:true,attributeFilter:["data-color-scheme","data-theme","style"]}});}}
@@ -215,6 +244,15 @@ fn update_menu_checks(app: &AppHandle, mode: &str) {
 }
 
 pub fn apply_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
+    apply_mode_with_action(app, mode, None)
+}
+
+/// 切换界面；action 非空时透传给玻璃页，用于官方界面自定义快捷键跳转后执行相同动作。
+pub fn apply_mode_with_action(
+    app: &AppHandle,
+    mode: &str,
+    action: Option<&str>,
+) -> Result<(), String> {
     if mode != "glass" && mode != "official" {
         return Err(format!("unknown ui mode: {mode}"));
     }
@@ -231,7 +269,13 @@ pub fn apply_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
         }
     }
     let ok = state.backend.status().ok;
-    let url = app_url(&state, mode, ok);
+    let mut url = app_url(&state, mode, ok);
+    if mode == "glass" {
+        if let Some(action) = action.filter(|a| !a.is_empty()) {
+            let sep = if url.contains('?') { '&' } else { '?' };
+            url = format!("{url}{sep}action={}", urlencode(action));
+        }
+    }
     if let Some(window) = app.get_webview_window("main") {
         window
             .navigate(Url::parse(&url).map_err(|e| e.to_string())?)
@@ -239,6 +283,18 @@ pub fn apply_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     }
     update_menu_checks(app, mode);
     Ok(())
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn build_menu<R: tauri::Runtime, M: Manager<R>>(
@@ -447,10 +503,12 @@ pub fn run() {
         .map(|i| p.wrapping_add(i))
         .filter(|&x| x > 0)
         .collect();
+    let empty_keymap = serde_json::json!({});
     let script = init_script(
         &allowed_ports,
         settings.ui_font.as_deref(),
         settings.mono_font.as_deref(),
+        settings.keymap.as_ref().unwrap_or(&empty_keymap),
     );
 
     tauri::Builder::default()
@@ -474,6 +532,7 @@ pub fn run() {
             commands::open_official,
             commands::notify,
             commands::set_font_prefs,
+            commands::set_keybindings,
         ])
         .setup(move |app| {
             platform::install_terminate_handler();
@@ -609,12 +668,17 @@ mod tests {
             &[4096, 4097, 4098],
             Some("JetBrains Mono"),
             Some("Fira Code"),
+            &serde_json::json!({"newSession": "Mod+Shift+K"}),
         );
         assert!(script.contains("__devecoApplyFonts"));
         assert!(script.contains("JetBrains Mono"));
         assert!(script.contains("ALLOWED_PORTS"));
-        let path =
-            std::env::temp_dir().join(format!("deveco-init-script-{}.js", std::process::id()));
+        assert!(script.contains("__devecoKeysBound"));
+        let path = if std::env::var("DEVECO_DUMP_INIT_SCRIPT").is_ok() {
+            std::path::PathBuf::from("/tmp/deveco-init-script.js")
+        } else {
+            std::env::temp_dir().join(format!("deveco-init-script-{}.js", std::process::id()))
+        };
         if std::fs::write(&path, &script).is_ok() {
             if let Ok(out) = std::process::Command::new("node")
                 .arg("--check")
@@ -627,7 +691,9 @@ mod tests {
                     String::from_utf8_lossy(&out.stderr)
                 );
             }
-            let _ = std::fs::remove_file(&path);
+            if std::env::var("DEVECO_DUMP_INIT_SCRIPT").is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }

@@ -38,6 +38,8 @@ pub struct Settings {
     #[serde(default)]
     pub mono_font: Option<String>,
     #[serde(default)]
+    pub keymap: Option<serde_json::Value>,
+    #[serde(default)]
     pub window: Option<WindowGeometry>,
     #[serde(skip)]
     env_overrides: EnvOverrides,
@@ -62,6 +64,7 @@ impl Default for Settings {
             deveco_bin: None,
             ui_font: None,
             mono_font: None,
+            keymap: None,
             window: None,
             env_overrides: EnvOverrides::default(),
         }
@@ -82,6 +85,30 @@ impl Settings {
         }
         self.ui_font = ui;
         self.mono_font = mono;
+        self.save();
+    }
+
+    /// 仅保留已知动作与字符串键位；空映射存为 None，避免官方界面拦截任何按键。
+    pub fn set_keymap(&mut self, value: serde_json::Value) {
+        const ACTIONS: [&str; 5] = ["newSession", "settings", "search", "files", "diff"];
+        let clean: serde_json::Map<String, serde_json::Value> = value
+            .as_object()
+            .map(|obj| {
+                obj.iter()
+                    .filter(|(k, v)| ACTIONS.contains(&k.as_str()) && v.is_string())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let next = if clean.is_empty() {
+            None
+        } else {
+            Some(serde_json::Value::Object(clean))
+        };
+        if self.keymap == next {
+            return;
+        }
+        self.keymap = next;
         self.save();
     }
 
@@ -274,5 +301,20 @@ mod tests {
         assert_eq!(s.ui_font, None);
         assert_eq!(s.mono_font, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keymap_filters_unknown_actions() {
+        let mut s = Settings::default();
+        s.set_keymap(serde_json::json!({
+            "newSession": "Mod+Shift+K",
+            "unknown": "Mod+X",
+            "settings": 123
+        }));
+        let map = s.keymap.as_ref().unwrap().as_object().unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["newSession"], "Mod+Shift+K");
+        s.set_keymap(serde_json::json!({}));
+        assert!(s.keymap.is_none());
     }
 }

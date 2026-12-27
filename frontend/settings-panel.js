@@ -41,6 +41,7 @@
   function saveKeymap() {
     localStorage.setItem(KBD_KEY, JSON.stringify(keymap));
     window.dispatchEvent(new CustomEvent("deveco-kbd-changed"));
+    invokeTauri("set_keybindings", { keymap }).catch(() => {});
   }
   function formatKbd(spec) {
     return String(spec || "—").split("+").map((p) => {
@@ -82,7 +83,6 @@
     showSessionProgressBar: true,
     shellToolPartsExpanded: false,
     editToolPartsExpanded: false,
-    releaseNotes: true,
     notifyAgent: true,
     notifyPermissions: true,
     notifyErrors: true,
@@ -130,7 +130,7 @@
       el = document.createElement("div");
       el.id = "sv2-toast";
       el.className = "sv2-toast glass";
-      el.style.cssText = "position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:999;padding:9px 18px;border-radius:999px;font-size:12.5px;background:var(--glass-bg-strong);border:1px solid var(--glass-border);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:var(--glass-shadow);color:var(--text);transition:opacity .25s,transform .25s";
+      el.style.cssText = "position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:999;pointer-events:none;padding:9px 18px;border-radius:999px;font-size:12.5px;background:var(--glass-bg-strong);border:1px solid var(--glass-border);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:var(--glass-shadow);color:var(--text);transition:opacity .25s,transform .25s";
       document.body.appendChild(el);
     }
     el.textContent = msg;
@@ -240,8 +240,8 @@
           ${row("需要权限", "等待授权时发送系统通知", sw("notifyPermissions"))}
           ${row("发生错误", "执行出错时发送系统通知", sw("notifyErrors"))}
         `)}
-        ${section("更新", `
-          ${row("发行说明", "更新后显示“新功能”弹窗（暂未接入更新通道）", sw("releaseNotes"))}
+        ${section("版本", `
+          ${row("当前版本", "自动更新通道未接入，升级请重新运行 build.sh 或下载 Release 安装包", `<button class="sv2-btn sm" id="btn-version-info">查看版本</button>`)}
         `)}
       </div>`;
   }
@@ -451,6 +451,11 @@
       };
     });
     applyFonts();
+    const verBtn = $("btn-version-info");
+    if (verBtn) verBtn.onclick = async () => {
+      const st = await invokeTauri("get_status");
+      toast(`DevEco Code v${st?.version || "—"} · 后端 v${backend.health?.version || "—"}`);
+    };
 
     if (currentTab === "shortcuts") {
       const filter = $("sv2-kbd-filter");

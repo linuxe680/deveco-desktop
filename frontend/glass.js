@@ -60,7 +60,6 @@
     showSessionProgressBar: true,
     shellToolPartsExpanded: false,
     editToolPartsExpanded: false,
-    releaseNotes: true,
     notifyAgent: true,
     notifyPermissions: true,
     notifyErrors: true,
@@ -93,6 +92,8 @@
   const state = {
     directory: "",
     sessions: [],
+    sessionLimit: 100,
+    hasMoreSessions: false,
     activeSession: "",
     messages: new Map(),   // messageID -> info
     parts: new Map(),      // messageID -> Map(partID -> part)
@@ -273,10 +274,15 @@
         <span class="s-time">${relTime(s.time?.updated)}</span>
       </button>`;
     }
+    if (state.hasMoreSessions) {
+      html += `<button class="load-more" id="btn-load-more">加载更多会话（已显示 ${list.length} 条）…</button>`;
+    }
     el.sessionList.innerHTML = html;
     el.sessionList.querySelectorAll(".session-item").forEach((b) => {
       b.onclick = () => openSession(b.dataset.sid);
     });
+    const moreBtn = $("btn-load-more");
+    if (moreBtn) moreBtn.onclick = () => loadSessions(true);
   }
 
   // part 渲染缓存：SSE 推送时同一 part 对象引用不变就复用 HTML，
@@ -719,11 +725,19 @@
     connectSSE();
   }
 
-  async function loadSessions() {
-    if (!state.directory) { state.sessions = []; renderSessions(); return; }
+  async function loadSessions(more = false) {
+    if (!state.directory) {
+      state.sessions = []; state.sessionLimit = 100; state.hasMoreSessions = false;
+      renderSessions(); return;
+    }
+    state.sessionLimit = more ? state.sessionLimit + 100 : 100;
     try {
-      state.sessions = (await get("/session?limit=100")) || [];
-    } catch (e) { state.sessions = []; }
+      const list = (await get(`/session?limit=${state.sessionLimit}`)) || [];
+      state.sessions = list;
+      state.hasMoreSessions = list.length >= state.sessionLimit;
+    } catch (e) {
+      if (!more) { state.sessions = []; state.hasMoreSessions = false; }
+    }
     renderSessions();
   }
 
@@ -1425,9 +1439,24 @@
     loadBootstrap();
   };
 
+  function runUrlAction() {
+    const action = qs.get("action");
+    if (!action) return;
+    try {
+      const next = new URLSearchParams(location.search);
+      next.delete("action");
+      history.replaceState(null, "", location.pathname + (next.toString() ? "?" + next.toString() : ""));
+    } catch (_) {}
+    if (action === "newSession") newSession();
+    else if (action === "settings") openSettings();
+    else if (action === "search") { el.searchWrap.hidden = false; el.search.focus(); }
+    else if (action === "files") openInspector("files");
+    else if (action === "diff") openInspector("diff");
+  }
+
   setTheme(state.theme);
   bind();
-  loadBootstrap();
+  loadBootstrap().then(runUrlAction);
   invokeTauri("get_status").then((st) => {
     if (st?.version) {
       const v = $("app-version");

@@ -79,8 +79,8 @@ pub fn open_settings(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn switch_ui(mode: String, app: AppHandle) -> Result<(), String> {
-    apply_mode(&app, &mode)
+pub fn switch_ui(mode: String, action: Option<String>, app: AppHandle) -> Result<(), String> {
+    crate::apply_mode_with_action(&app, &mode, action.as_deref())
 }
 
 #[tauri::command]
@@ -189,6 +189,45 @@ pub fn set_font_prefs(
                 .unwrap_or_else(|_| "\"\"".into());
             let _ = window.eval(format!(
                 "window.__devecoApplyFonts&&window.__devecoApplyFonts({ui},{mono})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 保存自定义快捷键供官方界面同步，并立即更新当前官方页的监听表。
+#[tauri::command]
+pub fn set_keybindings(keymap: serde_json::Value, app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut s = match state.settings.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        s.set_keymap(keymap);
+    }
+    let json = serde_json::to_string(
+        state
+            .settings()
+            .keymap
+            .as_ref()
+            .unwrap_or(&serde_json::json!({})),
+    )
+    .unwrap_or_else(|_| "{}".into());
+    if let Some(window) = app.get_webview_window("main") {
+        let on_backend = window
+            .url()
+            .ok()
+            .zip(
+                crate::backend_origin(state.active_port())
+                    .parse::<Url>()
+                    .ok(),
+            )
+            .map(|(cur, backend)| cur.origin() == backend.origin())
+            .unwrap_or(false);
+        if on_backend {
+            let _ = window.eval(format!(
+                "window.__devecoKeymapUpdated&&window.__devecoKeymapUpdated({json})"
             ));
         }
     }
