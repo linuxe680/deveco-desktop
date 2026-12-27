@@ -1,0 +1,476 @@
+//! DevEco Code Desktop — 跨平台 Rust 原生壳
+//! macOS 11+ / Windows 10-11 / Linux，零协议翻译，直连官方 deveco serve HTTP/SSE。
+
+mod backend;
+mod commands;
+mod platform;
+mod settings;
+
+use std::sync::{Arc, Mutex};
+
+use tauri::{
+    menu::{CheckMenuItem, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+
+use backend::BackendManager;
+use settings::{Settings, WindowGeometry};
+
+pub struct AppState {
+    pub backend: Arc<BackendManager>,
+    pub settings: Arc<Mutex<Settings>>,
+    /// Tauri 内部页面 origin（macOS: tauri://localhost，Windows: http://tauri.localhost）
+    pub app_origin: Arc<Mutex<Option<String>>>,
+}
+
+impl AppState {
+    fn new(settings: Settings) -> Self {
+        let port = settings.port;
+        Self {
+            backend: Arc::new(BackendManager::new(port)),
+            settings: Arc::new(Mutex::new(settings)),
+            app_origin: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        match self.settings.lock() {
+            Ok(s) => s.clone(),
+            // 锁毒化时也要读回真实配置，不能静默回退默认值把用户设置冲掉
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+}
+
+/// 仅注入官方后端页面：使用精确 origin 比较，避免 Windows 的 http://tauri.localhost 被误判。
+fn init_script(backend_origin: &str, port: u16) -> String {
+    let css =
+        serde_json::to_string(include_str!("../custom-ui.css")).unwrap_or_else(|_| "\"\"".into());
+    let origin = serde_json::to_string(backend_origin).unwrap_or_else(|_| "\"\"".into());
+    let mod_key = if cfg!(target_os = "macos") {
+        "metaKey:true"
+    } else {
+        "ctrlKey:true"
+    };
+    format!(
+        r#"(function(){{
+  var BACKEND_ORIGIN={origin}, PORT={port}, MOD_KEY={{{mod_key}}};
+  var css={css};
+  function isBackend(){{ return location.origin===BACKEND_ORIGIN; }}
+  function openOfficialSettings(){{
+    if(!isBackend()||window.__devecoSettingsRequested)return;
+    if(location.search.indexOf("openSettings=1")===-1)return;
+    window.__devecoSettingsRequested=true;
+    try{{ history.replaceState(null,"",location.pathname); }}catch(e){{}}
+    var tries=0;
+    var t=setInterval(function(){{
+      if(!document.body)return;
+      var ev=new KeyboardEvent("keydown",{{key:",",code:"Comma",bubbles:true,cancelable:true}});
+      Object.defineProperty(ev,"ctrlKey",{{value:!!MOD_KEY.ctrlKey}});
+      Object.defineProperty(ev,"metaKey",{{value:!!MOD_KEY.metaKey}});
+      document.dispatchEvent(ev);
+      if(++tries>=3)clearInterval(t);
+    }},500);
+  }}
+  function apply(){{
+    if(!isBackend())return;
+    var root=document.documentElement,head=document.head;
+    if(!root||!head)return;
+    var el=document.getElementById("deveco-custom-ui");
+    if(!el){{el=document.createElement("style");el.id="deveco-custom-ui";el.type="text/css";}}
+    if(el.parentNode!==head||el.nextSibling)head.appendChild(el);
+    if(el.textContent!==css)el.textContent=css;
+  }}
+  function addSwitch(){{
+    if(!isBackend()||!document.body||document.getElementById("deveco-glass-switch"))return;
+    var b=document.createElement("button");
+    b.id="deveco-glass-switch";b.textContent="◈ 液态玻璃";
+    b.style.cssText="position:fixed;right:18px;bottom:18px;z-index:99999;padding:8px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:linear-gradient(135deg,rgba(118,184,255,.28),rgba(167,139,250,.24));-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);color:#eef4ff;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.3);cursor:pointer";
+    b.onclick=function(){{window.__TAURI_INTERNALS__&&window.__TAURI_INTERNALS__.invoke("switch_ui",{{mode:"glass"}});}};
+    document.body.appendChild(b);
+  }}
+  document.addEventListener("DOMContentLoaded",function(){{apply();addSwitch();openOfficialSettings();}});
+  window.addEventListener("load",function(){{apply();addSwitch();openOfficialSettings();}});
+  var ticks=0,timer=setInterval(function(){{apply();addSwitch();openOfficialSettings();if(++ticks>40)clearInterval(timer);}},150);
+  if(document.documentElement){{new MutationObserver(function(){{apply();addSwitch();openOfficialSettings();}}).observe(document.documentElement,{{childList:true,attributes:true,attributeFilter:["data-color-scheme","data-theme","style"]}});}}
+}})();"#
+    )
+}
+
+fn backend_origin(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+fn app_origin_of(state: &AppState) -> String {
+    state
+        .app_origin
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| "tauri://localhost".into())
+}
+
+fn app_url(state: &AppState, mode: &str, backend_ok: bool) -> String {
+    let s = state.settings();
+    let p = s.port;
+    let origin = app_origin_of(state);
+    if mode == "glass" {
+        format!("{origin}/glass.html?port={p}&theme={}", s.theme)
+    } else if backend_ok {
+        format!("{}/", backend_origin(p))
+    } else {
+        format!("{origin}/diagnostics.html?port={p}&mode=official")
+    }
+}
+
+fn update_menu_checks(app: &AppHandle, mode: &str) {
+    if let Some(menu) = app.menu() {
+        for (id, target) in [("ui-glass", "glass"), ("ui-official", "official")] {
+            if let Some(item) = menu.get(id) {
+                if let Some(check) = item.as_check_menuitem() {
+                    let _ = check.set_checked(target == mode);
+                }
+            }
+        }
+    }
+}
+
+pub fn apply_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
+    if mode != "glass" && mode != "official" {
+        return Err(format!("unknown ui mode: {mode}"));
+    }
+    let state = app.state::<AppState>();
+    {
+        let mut s = match state.settings.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        s.ui_mode = mode.to_string();
+        // 只有真正改动才落盘
+        s.save();
+    }
+    let ok = state.backend.status().ok;
+    let url = app_url(&state, mode, ok);
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .navigate(Url::parse(&url).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    }
+    update_menu_checks(app, mode);
+    Ok(())
+}
+
+fn build_menu<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    mode: &str,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    let glass_item = CheckMenuItem::with_id(
+        manager,
+        "ui-glass",
+        "液态玻璃界面 · Codex 布局",
+        true,
+        mode == "glass",
+        Some("CmdOrCtrl+1"),
+    )?;
+    let official_item = CheckMenuItem::with_id(
+        manager,
+        "ui-official",
+        "官方 OpenCode 界面",
+        true,
+        mode == "official",
+        Some("CmdOrCtrl+2"),
+    )?;
+    let settings = MenuItemBuilder::with_id("settings", "设置…").build(manager)?;
+    let diagnostics = MenuItemBuilder::with_id("diagnostics", "后端诊断与日志")
+        .accelerator("CmdOrCtrl+Shift+D")
+        .build(manager)?;
+    let open_logs = MenuItemBuilder::with_id("open-logs", "打开后端日志").build(manager)?;
+    let restart = MenuItemBuilder::with_id("restart-backend", "重启 DevEco 服务").build(manager)?;
+
+    let view_menu = SubmenuBuilder::new(manager, "界面")
+        .item(&glass_item)
+        .item(&official_item)
+        .separator()
+        .item(&settings)
+        .item(&PredefinedMenuItem::fullscreen(manager, None)?)
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(manager, "编辑")
+        .item(&PredefinedMenuItem::undo(manager, None)?)
+        .item(&PredefinedMenuItem::redo(manager, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(manager, None)?)
+        .item(&PredefinedMenuItem::copy(manager, None)?)
+        .item(&PredefinedMenuItem::paste(manager, None)?)
+        .item(&PredefinedMenuItem::select_all(manager, None)?)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(manager, "窗口")
+        .item(&PredefinedMenuItem::minimize(manager, None)?)
+        .item(&PredefinedMenuItem::fullscreen(manager, None)?)
+        .item(&PredefinedMenuItem::close_window(manager, None)?)
+        .build()?;
+
+    let dev_menu = SubmenuBuilder::new(manager, "服务")
+        .item(&restart)
+        .item(&diagnostics)
+        .item(&open_logs)
+        .build()?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let app_menu = SubmenuBuilder::new(manager, "DevEco Code")
+            .item(&PredefinedMenuItem::about(
+                manager,
+                Some("关于 DevEco Code"),
+                None,
+            )?)
+            .separator()
+            .item(&PredefinedMenuItem::services(manager, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::hide(manager, None)?)
+            .item(&PredefinedMenuItem::hide_others(manager, None)?)
+            .item(&PredefinedMenuItem::quit(manager, None)?)
+            .build()?;
+        MenuBuilder::new(manager)
+            .items(&[&app_menu, &view_menu, &edit_menu, &window_menu, &dev_menu])
+            .build()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file_menu = SubmenuBuilder::new(manager, "文件")
+            .item(&PredefinedMenuItem::quit(manager, None)?)
+            .build()?;
+        let help_menu = SubmenuBuilder::new(manager, "帮助")
+            .item(&PredefinedMenuItem::about(
+                manager,
+                Some("关于 DevEco Code"),
+                None,
+            )?)
+            .build()?;
+        MenuBuilder::new(manager)
+            .items(&[
+                &file_menu,
+                &view_menu,
+                &edit_menu,
+                &window_menu,
+                &dev_menu,
+                &help_menu,
+            ])
+            .build()
+    }
+}
+
+fn window_geometry(window: &tauri::WebviewWindow) -> Option<WindowGeometry> {
+    let scale = window.scale_factor().ok()?;
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    Some(WindowGeometry {
+        x: pos.x as f64 / scale,
+        y: pos.y as f64 / scale,
+        width: size.width as f64 / scale,
+        height: size.height as f64 / scale,
+        maximized: window.is_maximized().ok()?,
+    })
+}
+
+fn persist_window_state(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Some(window) = app.get_webview_window("main") {
+        if let Some(geom) = window_geometry(&window) {
+            if let Ok(mut s) = state.settings.lock() {
+                s.window = Some(geom);
+                s.save();
+            }
+        }
+    }
+}
+
+/// 后端就绪（或失败）后同步界面：玻璃页只通知刷新，启动页/诊断页按结果导航。
+fn sync_ui_with_backend(app: &AppHandle, ok: bool, port: u16) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let current = window.url().map(|u| u.to_string()).unwrap_or_default();
+    if current.contains("glass.html") {
+        let js = if ok {
+            "window.__devecoBackendReady&&window.__devecoBackendReady()"
+        } else {
+            "window.__devecoBackendFailed&&window.__devecoBackendFailed()"
+        };
+        let _ = window.eval(js);
+        return;
+    }
+    let origin = app_origin_of(&state);
+    let mode = state.settings().ui_mode;
+    let target = if mode == "official" {
+        if ok {
+            format!("http://127.0.0.1:{port}/")
+        } else {
+            format!("{origin}/diagnostics.html?port={port}&mode=official")
+        }
+    } else {
+        format!(
+            "{origin}/glass.html?port={port}&theme={}",
+            state.settings().theme
+        )
+    };
+    if let Ok(url) = Url::parse(&target) {
+        let _ = window.navigate(url);
+    }
+}
+
+pub fn run() {
+    let settings = Settings::load();
+    let p = settings.port;
+    let mode = settings.ui_mode.clone();
+    let backend_origin = backend_origin(p);
+    let script = init_script(&backend_origin, p);
+
+    tauri::Builder::default()
+        // 单实例必须最先注册：重复启动时聚焦已有窗口，不再起第二个后端
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::open_settings,
+            commands::switch_ui,
+            commands::get_status,
+            commands::restart_backend,
+            commands::open_logs,
+            commands::get_log_tail,
+            commands::open_official,
+            commands::notify,
+        ])
+        .setup(move |app| {
+            platform::install_terminate_handler();
+            let state = AppState::new(settings.clone());
+            app.manage(state);
+
+            // 先建窗再启动后端：窗口立刻可见，后端就绪后由后台线程通知/导航，
+            // 避免冷启动时最长 45 秒没有任何界面反馈。
+            let initial_app_page = if mode == "glass" {
+                format!("glass.html?port={p}&theme={}", settings.theme)
+            } else {
+                "index.html".to_string()
+            };
+
+            let mut builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App(initial_app_page.into()))
+                    .title("DevEco Code")
+                    .inner_size(1440.0, 900.0)
+                    .min_inner_size(900.0, 600.0)
+                    .maximized(true)
+                    .initialization_script(script.clone())
+                    .center();
+
+            if let Some(g) = &settings.window {
+                builder = builder
+                    .position(g.x, g.y)
+                    .inner_size(g.width.max(900.0), g.height.max(600.0))
+                    .maximized(g.maximized);
+            }
+
+            let window = builder.build()?;
+
+            // 捕获平台无关的 Tauri 内部页面 origin
+            if let Ok(url) = window.url() {
+                let origin = format!("{}://{}", url.scheme(), url.authority());
+                if let Some(s) = app.try_state::<AppState>() {
+                    if let Ok(mut guard) = s.app_origin.lock() {
+                        *guard = Some(origin);
+                    }
+                }
+            }
+
+            let menu = build_menu(&*app, &mode)?;
+            app.set_menu(menu)?;
+
+            // 后台启动/复用后端，不阻塞窗口显示
+            let backend = app.state::<AppState>().backend.clone();
+            let app_handle = app.handle().clone();
+            let settings_for_thread = settings.clone();
+            std::thread::spawn(move || {
+                let status = backend.ensure(&settings_for_thread);
+                let (ok, port) = (status.ok, status.port);
+                let handle_for_main = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    sync_ui_with_backend(&handle_for_main, ok, port);
+                });
+            });
+            Ok(())
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "ui-glass" => {
+                let _ = apply_mode(app, "glass");
+            }
+            "ui-official" => {
+                let _ = apply_mode(app, "official");
+            }
+            "settings" => {
+                let _ = commands::open_settings(app.clone());
+            }
+            "diagnostics" => {
+                let state = app.state::<AppState>();
+                let p = state.settings().port;
+                let origin = app_origin_of(&state);
+                let url = format!("{origin}/diagnostics.html?port={p}");
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.navigate(Url::parse(&url).unwrap());
+                }
+            }
+            "open-logs" => {
+                let _ = commands::open_logs();
+            }
+            "restart-backend" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = commands::restart_backend(app).await;
+                });
+            }
+            _ => {}
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. } => {
+                // 仅在内存中更新，关闭时统一落盘，避免频繁写磁盘
+                let app = window.app_handle();
+                if let (Some(state), Some(wv)) =
+                    (app.try_state::<AppState>(), app.get_webview_window("main"))
+                {
+                    if let Some(geom) = window_geometry(&wv) {
+                        if let Ok(mut s) = state.settings.lock() {
+                            s.window = Some(geom);
+                        }
+                    }
+                }
+            }
+            WindowEvent::CloseRequested { .. } => {
+                let app = window.app_handle();
+                persist_window_state(app);
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.backend.shutdown();
+                }
+            }
+            _ => {}
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build DevEco Code desktop")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.backend.shutdown();
+                }
+            }
+        });
+}

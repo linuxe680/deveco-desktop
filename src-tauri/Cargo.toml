@@ -1,0 +1,23 @@
+[package]
+name = "deveco-code-desktop"
+version = "0.2.0"
+description = "Cross-platform native desktop shell for DevEco Code (macOS 11+, Windows 10/11, Linux)"
+authors = ["godlims"]
+edition = "2021"
+
+[lib]
+name = "deveco_code_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

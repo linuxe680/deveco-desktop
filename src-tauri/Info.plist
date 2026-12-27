@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAppleMusicUsageDescription</key>
+  <string>DevEco Code 的网页渲染组件在 macOS 上会请求媒体资料库权限；本应用不访问您的音乐或媒体内容。</string>
+</dict>
+</plist>

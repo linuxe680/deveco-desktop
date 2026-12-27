@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DevEco Code · Glass</title>
+  <link rel="stylesheet" href="./glass.css" />
+  <link rel="stylesheet" href="./settings-panel.css" />
+</head>
+<body>
+  <div class="aurora" aria-hidden="true">
+    <div class="orb orb-a"></div>
+    <div class="orb orb-b"></div>
+    <div class="orb orb-c"></div>
+    <div class="grain"></div>
+  </div>
+
+  <div class="app" id="app">
+    <!-- 左侧 Codex 风格会话栏 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-row">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          <span class="brand-name">DevEco Code</span>
+        </div>
+        <button class="icon-btn" id="btn-collapse" title="收起侧栏">‹</button>
+      </div>
+
+      <button class="new-thread" id="btn-new">
+        <span class="plus">＋</span><span>新建会话</span><kbd id="kbd-new">Ctrl+N</kbd>
+      </button>
+
+      <div class="workspace-row">
+        <div class="select-wrap">
+          <span class="select-icon" aria-hidden="true">⌁</span>
+          <select id="workspace-select" title="选择工作目录"></select>
+          <span class="select-caret">⌄</span>
+        </div>
+        <button class="icon-btn small" id="btn-search" title="搜索会话">⌕</button>
+        <button class="icon-btn small" id="btn-add-workspace" title="添加工作目录">＋</button>
+      </div>
+
+      <div class="search-wrap" id="search-wrap" hidden>
+        <span class="search-icon" aria-hidden="true">⌕</span>
+        <input id="session-search" type="search" placeholder="搜索会话…" autocomplete="off" />
+      </div>
+
+      <div class="session-scroll" id="session-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="health" id="health"><span class="dot"></span><span>连接中…</span></div>
+        <div class="footer-actions">
+          <button class="icon-btn small" id="btn-settings" title="设置（模型 / API Key / 通用）">⚙</button>
+          <button class="icon-btn small" id="btn-official" title="切换到官方界面">↗</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 折叠后的窄轨 -->
+    <div class="rail" id="rail" hidden>
+      <button class="icon-btn" id="btn-expand" title="展开侧栏">›</button>
+      <button class="icon-btn" id="btn-rail-new" title="新建会话">＋</button>
+      <button class="icon-btn" id="btn-rail-theme" title="切换明暗">◐</button>
+      <button class="icon-btn" id="btn-rail-official" title="官方界面">↗</button>
+    </div>
+
+    <!-- 中央会话区 -->
+    <main class="stage">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="crumb-dir" id="crumb-dir">未选择工作目录</span>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-title" id="crumb-title">新会话</span>
+        </div>
+        <div class="topbar-right">
+          <span class="status-pill" id="status-pill" hidden><span class="pulse"></span>执行中</span>
+          <button class="chip-btn" id="btn-theme" title="切换明暗主题">◐ <span>主题</span></button>
+          <button class="chip-btn" id="btn-diff" title="查看文件变更">◇ <span>变更</span><em id="diff-count" hidden>0</em></button>
+        </div>
+      </header>
+
+      <div class="progress-bar" id="session-progress" hidden aria-hidden="true"><i></i></div>
+
+      <div class="thread-scroll" id="thread-scroll">
+        <div class="thread-inner" id="thread"></div>
+      </div>
+
+      <div class="composer-area">
+        <div class="composer glass" id="composer">
+          <textarea id="prompt" rows="1" placeholder="向 DevEco Code 提问，或描述要完成的任务…"></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <div class="select-wrap compact">
+                <select id="agent-select" title="Agent"></select>
+                <span class="select-caret">⌄</span>
+              </div>
+              <div class="select-wrap compact">
+                <select id="model-select" title="模型"></select>
+                <span class="select-caret">⌄</span>
+              </div>
+              <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+            </div>
+            <button class="send-btn" id="btn-send" title="发送">
+              <span id="send-icon">↑</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 右侧变更 / 审批抽屉 -->
+    <aside class="inspector" id="inspector" hidden>
+      <div class="inspector-head">
+        <span>文件变更</span>
+        <button class="icon-btn small" id="btn-close-inspector">×</button>
+      </div>
+      <div class="inspector-body" id="inspector-body"></div>
+    </aside>
+  </div>
+
+  <!-- 工作目录输入弹层 -->
+  <div class="modal-mask" id="modal-mask" hidden>
+    <div class="modal glass">
+      <div class="modal-title">添加工作目录</div>
+      <input id="dir-input" type="text" placeholder="输入项目目录绝对路径…" />
+      <div class="modal-actions">
+        <button class="ghost-btn" id="btn-modal-cancel">取消</button>
+        <button class="primary-btn" id="btn-modal-ok">打开</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 官方设置界面的液态玻璃副本：原地滑入，不跳转页面 -->
+  <div class="settings-drawer-root" id="settings-drawer-root" aria-hidden="true">
+    <div class="settings-drawer-mask" id="settings-mask"></div>
+    <div class="settings-drawer" role="dialog" aria-modal="true" aria-label="设置">
+      <div class="settings-v2">
+        <aside class="settings-nav">
+          <div class="settings-nav-head">
+            <div class="settings-nav-brand"><span class="brand-mark" aria-hidden="true">◈</span><span>设置</span></div>
+            <button class="sv2-icon-btn" id="btn-settings-close-nav" title="关闭（Esc）">×</button>
+          </div>
+          <div class="settings-nav-scroll">
+            <div class="settings-group-title">桌面</div>
+            <button class="settings-tab-btn active" data-tab="general"><span class="tab-icon">◐</span>通用</button>
+            <button class="settings-tab-btn" data-tab="shortcuts"><span class="tab-icon">⌘</span>快捷键</button>
+            <div class="settings-group-title">服务器</div>
+            <button class="settings-tab-btn" data-tab="servers"><span class="tab-icon">⌁</span>服务器</button>
+            <button class="settings-tab-btn" data-tab="providers"><span class="tab-icon">◈</span>提供商</button>
+            <button class="settings-tab-btn" data-tab="models"><span class="tab-icon">✧</span>模型</button>
+          </div>
+          <div class="settings-nav-footer"><span>DevEco Code</span><span>v0.2.0</span></div>
+        </aside>
+        <div class="settings-main">
+          <header class="settings-topbar">
+            <div class="crumb"><span id="settings-tab-title">通用</span><small id="settings-tab-sub"></small></div>
+            <div class="settings-topbar-actions">
+              <button class="sv2-btn sm" id="btn-settings-official" title="打开原生官方设置">官方设置 ↗</button>
+              <button class="sv2-icon-btn" id="btn-settings-close" title="关闭（Esc）">×</button>
+            </div>
+          </header>
+          <div class="settings-scroll" id="settings-scroll">
+            <div class="settings-inner" id="settings-content"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./settings-panel.js"></script>
+  <script src="./glass.js"></script>
+</body>
+</html>

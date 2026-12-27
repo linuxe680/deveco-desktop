@@ -1,0 +1,107 @@
+# DevEco Code Desktop
+
+DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前端，直连官方 `deveco serve` 的 HTTP/SSE 接口，不做任何协议翻译。
+
+支持 macOS 11+、Windows 10/11、Linux（x11 / wayland）。
+
+## 两种界面
+
+| 模式 | 说明 |
+| --- | --- |
+| 液态玻璃（默认） | 自研 Codex 风格布局，会话列表 / 时间线 / 审批卡片 / 文件变更抽屉 / 内嵌设置面板，数据全部直连官方 API |
+| 官方界面 | 直接加载 `http://127.0.0.1:<port>/` 官方 Web UI，仅注入一层外观样式 |
+
+菜单「界面」或 `Cmd/Ctrl+1` / `Cmd/Ctrl+2` 可随时切换。
+
+## 主要能力
+
+- **后端生命周期**：自动探测已有服务并复用，否则启动 `deveco serve --port <port>`；退出时按进程组 / 进程树清理，不会误杀用户自己启动的服务
+- **冷启动不阻塞**：窗口先显示，后端在后台线程就绪后再通知界面刷新或导航
+- **单实例**：重复启动会聚焦已有窗口，不会起第二个后端
+- **设置面板**：通用 / 快捷键 / 服务器 / 提供商 / 模型五个标签页，直连 `/config`、`/auth`、`/config/providers` 等接口
+- **系统通知**：Agent 完成、需要授权、会话出错时在窗口后台时发送通知（可在设置中开关）
+- **诊断页**：后端启动失败时展示错误、安装建议、启动命令与日志尾部，支持一键重试
+
+## 目录结构
+
+```
+deveco-desktop/
+├── build.sh / build.ps1        # macOS/Linux 与 Windows 构建脚本
+├── frontend/                   # 静态前端（无构建步骤）
+│   ├── glass.html / glass.css / glass.js        # 液态玻璃界面
+│   ├── settings-panel.js / settings-panel.css   # 内嵌设置抽屉
+│   ├── diagnostics.html                         # 后端诊断页
+│   └── index.html                               # 官方模式启动页
+├── src-tauri/
+│   ├── src/
+│   │   ├── lib.rs        # 应用入口、窗口、菜单、模式切换、初始化脚本
+│   │   ├── backend.rs    # 后端健康探测、启动、日志、优雅关闭
+│   │   ├── platform.rs   # 跨平台路径 / PATH / 进程树终止 / 信号清理
+│   │   ├── settings.rs   # 设置与窗口几何持久化（原子写）
+│   │   └── commands.rs   # 前端可调用的 Tauri 命令
+│   ├── capabilities/     # Tauri 权限配置
+│   ├── custom-ui.css     # 注入到官方界面的外观层
+│   └── tauri.conf.json
+└── .github/workflows/build.yml  # CI：质量门禁 + 四平台构建
+```
+
+## 快速开始
+
+前置：Node.js 20+、Rust stable、Tauri CLI 2、官方 `deveco` 命令。
+
+```bash
+# 1. 安装官方后端（若尚未安装）
+npm i -g @deveco/deveco-code
+deveco --version
+
+# 2. 安装 Tauri CLI
+cargo install tauri-cli --version "^2" --locked
+
+# 3. 本地运行
+cd src-tauri && cargo tauri dev
+
+# 4. 构建安装包
+./build.sh            # macOS / Linux；加 --no-install 跳过复制到 /Applications
+./build.ps1           # Windows
+```
+
+Linux 需要系统依赖：
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+```
+
+## 环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `DEVECO_PORT` | 指定后端端口（默认 `4096`） |
+| `DEVECO_BIN` | 指定 `deveco` 可执行文件或所在目录 |
+| `DEVECO_UI_MODE` | 启动界面：`glass` / `official` |
+| `DEVECO_NODE_BIN` | 指定 Node 可执行文件 |
+| `DEVECO_HOME` | 指定 DevEco Studio 目录（未设置时自动探测） |
+
+## 配置与日志位置
+
+| 平台 | 目录 |
+| --- | --- |
+| macOS / Linux | `~/.config/deveco-code-desktop/` |
+| Windows | `%APPDATA%\DevEco Code\` |
+
+其中 `settings.json` 保存界面模式、端口、窗口几何；`backend.log` 是后端输出日志。
+
+## 开发与检查
+
+```bash
+cd src-tauri
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all
+```
+
+CI（`.github/workflows/build.yml`）会在四平台构建前先跑上述质量门禁。
+
+## 许可证
+
+暂未指定。

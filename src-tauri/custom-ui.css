@@ -1,0 +1,259 @@
+/* DevEco Code Desktop · custom appearance layer
+   Only overrides CSS tokens / cosmetic rules; never touches API or behaviour. */
+
+/* ── 字体与排版系统（覆盖官方 theme.css 变量，对所有组件生效） ── */
+html[data-color-scheme] {
+  --font-family-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif !important;
+  --font-family-sans--font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  --font-family-mono: ui-monospace, SFMono-Regular, "JetBrains Mono Nerd Font Mono", "Cascadia Code", "Consolas", "Menlo", "Monaco", monospace !important;
+  --font-family-mono--font-feature-settings: "kern" 1, "liga" 0, "calt" 0;
+
+  --font-size-small: 12.5px;
+  --font-size-base: 14px;
+  --font-size-large: 16px;
+  --font-size-x-large: 20px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+
+  --line-height-normal: 155%;
+  --line-height-large: 165%;
+  --line-height-x-large: 175%;
+  --line-height-2x-large: 190%;
+  --letter-spacing-normal: 0;
+  --letter-spacing-tight: -0.01em;
+  --letter-spacing-tightest: -0.02em;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  font-kerning: normal;
+  font-optical-sizing: auto;
+  font-synthesis: none;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  font-variant-numeric: tabular-nums;
+  line-break: strict;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hanging-punctuation: allow-end;
+}
+
+html, body {
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-normal);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: var(--letter-spacing-normal);
+}
+
+button, input, textarea, select, kbd, samp {
+  font-family: var(--font-family-sans);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+code, pre, kbd, samp {
+  font-family: var(--font-family-mono) !important;
+  font-feature-settings: "kern" 1, "liga" 0, "calt" 0;
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 中文标题/加重视觉偏重，收敛到真实字重，避免伪粗发糊 */
+:where(h1, h2, h3, h4, strong, b, [data-slot="titlebar-title"]) {
+  font-weight: 600;
+}
+
+html[data-color-scheme="dark"]:root {
+  color-scheme: dark;
+  --background-base: rgba(9, 13, 22, .72);
+  --background-weak: rgba(17, 24, 36, .74);
+  --background-strong: #111924;
+  --background-stronger: #162130;
+  --surface-base: rgba(152, 182, 219, 0.045);
+  --surface-base-hover: rgba(152, 182, 219, 0.085);
+  --surface-base-active: rgba(152, 182, 219, 0.12);
+  --surface-raised-base: rgba(152, 182, 219, 0.06);
+  --surface-raised-base-hover: rgba(152, 182, 219, 0.1);
+  --surface-raised-strong: #1a2636;
+  --surface-raised-stronger: #1e2b3d;
+  --surface-inset-base: rgba(3, 7, 13, 0.55);
+  --surface-strong: rgba(152, 182, 219, 0.16);
+  --surface-interactive-base: #133254;
+  --surface-interactive-hover: #183c64;
+  --surface-interactive-weak: #10253d;
+  --input-base: #141e2b;
+  --input-hover: #182435;
+  --input-active: #152539;
+  --input-focus: #152539;
+  --input-disabled: #1a2432;
+  --text-base: #bccce0;
+  --text-weak: #8ea3bd;
+  --text-weaker: #7389a4;
+  --text-strong: #edf4fd;
+  --text-stronger: #f5f9ff;
+  --text-invert-base: #9fb2c9;
+  --text-invert-strong: #eaf2fc;
+  --text-interactive-base: #6bb6ff;
+  --border-base: rgba(152, 182, 219, 0.15);
+  --border-weak-base: #1c293a;
+  --border-hover: rgba(152, 182, 219, 0.27);
+  --border-active: rgba(152, 182, 219, 0.4);
+  --border-selected: #5ca8ff;
+  --icon-base: #8ea3bc;
+  --shadow-xs-border-base: 0 0 0 1px rgba(152, 182, 219, 0.14), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+html[data-color-scheme="light"]:root {
+  color-scheme: light;
+  --background-base: rgba(238, 242, 249, .72);
+  --background-weak: rgba(245, 247, 251, .76);
+  --background-strong: #ffffff;
+  --background-stronger: #ffffff;
+  --surface-base: rgba(24, 45, 72, 0.035);
+  --surface-base-hover: rgba(24, 45, 72, 0.065);
+  --surface-raised-strong: #ffffff;
+  --input-base: #ffffff;
+  --input-hover: #f8fafc;
+  --text-base: #3d5066;
+  --text-weak: #61748b;
+  --text-strong: #142234;
+  --text-stronger: #0e1a2a;
+  --text-interactive-base: #1c70d6;
+  --border-base: rgba(24, 45, 72, 0.13);
+  --border-weak-base: #e2e8f0;
+  --border-selected: #2b7de0;
+  --shadow-xs-border-base: 0 0 0 1px rgba(24, 45, 72, 0.09), 0 2px 8px rgba(24, 45, 72, 0.04);
+}
+
+[data-component="terminal"] {
+  font-family: var(--font-family-mono) !important;
+  font-feature-settings: "kern" 1, "liga" 0, "calt" 0;
+}
+
+[data-component="sidebar-nav-desktop"] {
+  border-right: 1px solid var(--border-weak-base) !important;
+}
+
+[data-component="sidebar-nav-desktop"] button,
+[data-component="sidebar-nav-desktop"] [role="button"],
+[data-component="sidebar-rail"] button,
+[data-component="button"],
+[data-component="button-v2"] {
+  border-radius: 9px !important;
+}
+
+[data-component="prompt-input"],
+[data-component="text-input-v2"] {
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-xs-border-base) !important;
+}
+
+[data-component="dialog"],
+[data-component="dialog-v2"],
+[data-component="dropdown-menu-content"],
+[data-component="popover-content"] {
+  border-radius: 12px !important;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 165, 195, 0.24);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 165, 195, 0.42);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+[data-component="getting-started"],
+[data-component="home-project-row"],
+[data-component="home-session-row"] {
+  border-radius: 12px !important;
+}
+
+[data-component="home-project-row"]:hover,
+[data-component="home-session-row"]:hover {
+  background: var(--surface-base-hover) !important;
+}
+
+[data-slot="titlebar"] {
+  border-bottom: 1px solid var(--border-weak-base) !important;
+}
+
+::selection {
+  background: rgba(92, 168, 255, 0.28) !important;
+}
+
+/* ── 液态玻璃主题：环境柔光 + 官方界面/设置弹窗玻璃化 ── */
+html[data-color-scheme="dark"] body {
+  background-color: #070b14 !important;
+  background-image:
+    radial-gradient(48vw 48vw at -6% -12%, rgba(45,108,255,.34), transparent 68%),
+    radial-gradient(44vw 44vw at 104% 12%, rgba(139,77,255,.30), transparent 68%),
+    radial-gradient(42vw 42vw at 42% 108%, rgba(14,165,183,.24), transparent 68%) !important;
+  background-attachment: fixed !important;
+}
+html[data-color-scheme="light"] body {
+  background-color: #e9eef7 !important;
+  background-image:
+    radial-gradient(48vw 48vw at -6% -12%, rgba(156,192,255,.42), transparent 68%),
+    radial-gradient(44vw 44vw at 104% 12%, rgba(211,181,255,.38), transparent 68%),
+    radial-gradient(42vw 42vw at 42% 108%, rgba(158,230,224,.34), transparent 68%) !important;
+  background-attachment: fixed !important;
+}
+
+[data-component="sidebar-nav-desktop"],
+[data-slot="titlebar"],
+[data-component="dialog"],
+[data-component="dialog-v2"],
+.settings-v2-dialog,
+.settings-dialog {
+  backdrop-filter: blur(38px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(38px) saturate(180%) !important;
+}
+
+html[data-color-scheme="dark"] [data-component="sidebar-nav-desktop"],
+html[data-color-scheme="dark"] [data-slot="titlebar"] {
+  background: rgba(15, 18, 24, .62) !important;
+  border-color: rgba(255, 255, 255, .12) !important;
+}
+html[data-color-scheme="light"] [data-component="sidebar-nav-desktop"],
+html[data-color-scheme="light"] [data-slot="titlebar"] {
+  background: rgba(247, 247, 245, .72) !important;
+  border-color: rgba(20, 30, 50, .09) !important;
+}
+
+html[data-color-scheme="dark"] [data-component="dialog"],
+html[data-color-scheme="dark"] [data-component="dialog-v2"],
+html[data-color-scheme="dark"] .settings-v2-dialog,
+html[data-color-scheme="dark"] .settings-dialog {
+  background: linear-gradient(145deg, rgba(255,255,255,.115), rgba(255,255,255,.04)) !important;
+  border: 1px solid rgba(255,255,255,.20) !important;
+  box-shadow: 0 24px 70px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.22) !important;
+}
+html[data-color-scheme="light"] [data-component="dialog"],
+html[data-color-scheme="light"] [data-component="dialog-v2"],
+html[data-color-scheme="light"] .settings-v2-dialog,
+html[data-color-scheme="light"] .settings-dialog {
+  background: linear-gradient(145deg, rgba(255,255,255,.88), rgba(255,255,255,.62)) !important;
+  border: 1px solid rgba(255,255,255,.96) !important;
+  box-shadow: 0 20px 60px rgba(40,66,110,.15), inset 0 1px 0 rgba(255,255,255,.98) !important;
+}
+
+.settings-v2-panel,
+.settings-panel {
+  background: transparent !important;
+}

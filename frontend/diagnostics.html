@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DevEco Code · 后端诊断</title>
+  <link rel="stylesheet" href="./glass.css" />
+  <style>
+    .diag-wrap { height: 100vh; overflow: auto; padding: 36px 24px 56px; background: var(--bg); color: var(--text); font-family: var(--font-sans); }
+    .diag-card { max-width: 780px; margin: 0 auto; padding: 28px 30px; border-radius: 20px; }
+    .diag-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+    .diag-logo { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center;
+      background: linear-gradient(135deg, rgba(118,184,255,.32), rgba(167,139,250,.28)); font-size: 18px; }
+    h1 { margin: 0; font-size: 19px; font-weight: 600; }
+    .sub { color: var(--text-faint); font-size: 12.5px; margin: 0 0 22px; }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+    .badge { font: 11px/1 var(--font-mono); padding: 6px 10px; border-radius: 999px; background: var(--inset-bg); border: 1px solid var(--glass-border); color: var(--text-dim); }
+    .badge.ok { color: var(--ok); border-color: rgba(94,230,176,.35); }
+    .badge.err { color: var(--err); border-color: rgba(255,122,144,.35); }
+    .panel { background: var(--inset-bg); border: 1px solid var(--glass-border); border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; }
+    .panel h2 { margin: 0 0 10px; font-size: 13px; color: var(--text-dim); font-weight: 600; }
+    .msg { white-space: pre-wrap; font: 12.5px/1.7 var(--font-mono); color: var(--text); margin: 0; }
+    .hint { font-size: 13px; line-height: 1.75; color: var(--text-dim); margin: 0; }
+    code.inline { font: 12px/1.5 var(--font-mono); padding: 2px 7px; border-radius: 6px; background: var(--code-bg); border: 1px solid var(--glass-border); color: var(--accent); }
+    pre.log { max-height: 240px; overflow: auto; margin: 0; font: 11.5px/1.6 var(--font-mono); color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 20px; }
+    .primary-btn, .ghost-btn { border-radius: 11px; padding: 9px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .primary-btn { border: 0; color: #08111f; background: linear-gradient(135deg, #9ed0ff, #c4b5fd); }
+    .ghost-btn { color: var(--text-dim); background: var(--inset-bg); border: 1px solid var(--glass-border); }
+    .row { display: flex; gap: 10px; align-items: center; font: 11.5px/1.6 var(--font-mono); color: var(--text-faint); margin-top: 6px; }
+    .row span:first-child { min-width: 64px; }
+    button:disabled { opacity: .55; cursor: wait; }
+  </style>
+</head>
+<body>
+  <div class="diag-wrap">
+    <div class="diag-card glass">
+      <div class="diag-head">
+        <div class="diag-logo">◈</div>
+        <div>
+          <h1>DevEco Code 服务诊断</h1>
+          <p class="sub">Rust 原生壳已就绪，正在检测本地 deveco 服务…</p>
+        </div>
+      </div>
+
+      <div class="badges">
+        <span class="badge" id="badge-platform">—</span>
+        <span class="badge" id="badge-port">—</span>
+        <span class="badge" id="badge-status">检测中</span>
+        <span class="badge" id="badge-version">v0.2.0</span>
+      </div>
+
+      <div class="panel" id="panel-error" hidden>
+        <h2>启动失败原因</h2>
+        <p class="msg" id="err-text"></p>
+      </div>
+
+      <div class="panel">
+        <h2>安装与排查建议</h2>
+        <p class="hint" id="hint-text">正在生成平台专属建议…</p>
+      </div>
+
+      <div class="panel">
+        <h2>后端信息</h2>
+        <div class="row"><span>启动命令</span><span id="cmd-text" style="min-width:0;word-break:break-all">—</span></div>
+        <div class="row"><span>日志文件</span><span id="log-path" style="min-width:0;word-break:break-all">—</span></div>
+      </div>
+
+      <div class="panel">
+        <h2>日志尾部</h2>
+        <pre class="log" id="log-tail">（暂无日志）</pre>
+      </div>
+
+      <div class="actions">
+        <button class="primary-btn" id="btn-retry">↻ 重试启动服务</button>
+        <button class="ghost-btn" id="btn-logs">打开日志目录</button>
+        <button class="ghost-btn" id="btn-glass">◈ 液态玻璃界面</button>
+        <button class="ghost-btn" id="btn-official" hidden>↗ 打开官方界面</button>
+        <button class="ghost-btn" id="btn-theme">◐ 主题</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+      const IS_WIN = /Win/i.test(navigator.platform || navigator.userAgent || "");
+      const qs = new URLSearchParams(location.search);
+      let port = Number(qs.get("port") || 4096);
+      let curTheme = localStorage.getItem("deveco-glass-v1:theme") || "dark";
+
+      async function invoke(cmd, args = {}) {
+        if (!window.__TAURI_INTERNALS__?.invoke) return null;
+        return window.__TAURI_INTERNALS__.invoke(cmd, args);
+      }
+
+      function advice() {
+        const install = IS_WIN
+          ? '在 PowerShell 中运行 <code class="inline">npm i -g @deveco/deveco-code</code>，确认 <code class="inline">deveco --version</code> 可用；若提示找不到命令，检查 <code class="inline">%APPDATA%\\npm</code> 是否在 PATH 中，然后重启本应用。'
+          : '在终端运行 <code class="inline">npm i -g @deveco/deveco-code</code>，确认 <code class="inline">deveco --version</code> 可用后点击「重试启动服务」。可通过 <code class="inline">DEVECO_BIN</code> 指定自定义路径，<code class="inline">DEVECO_PORT</code> 指定端口。';
+        const webview = IS_WIN
+          ? '<br><br>若窗口空白，请确认已安装 Microsoft Edge WebView2 运行时（Win10 1809+ 建议安装 Evergreen Runtime）。'
+          : (IS_MAC ? '<br><br>本应用支持 macOS 11 及以上；首次启动若弹出媒体权限提示，选择「不允许」即可，应用不访问媒体资料库。'
+                    : '<br><br>Linux 需安装 WebKitGTK 4.1 与 libsoup 运行时依赖。');
+        return install + webview;
+      }
+
+      function render(status) {
+        if (!status) return;
+        port = status.port || port;
+        $("badge-platform").textContent = status.platform || "—";
+        $("badge-port").textContent = "端口 " + port;
+        $("badge-version").textContent = "v" + (status.version || "0.2.0");
+        const b = $("badge-status");
+        const ok = !!status.backend?.ok;
+        b.textContent = ok ? (status.backend.owned ? "服务已启动" : "已复用现有服务") : "服务不可用";
+        b.className = "badge " + (ok ? "ok" : "err");
+        $("btn-official").hidden = !ok;
+
+        const err = status.backend?.error;
+        $("panel-error").hidden = !err;
+        $("err-text").textContent = err || "";
+        $("hint-text").innerHTML = advice();
+        $("cmd-text").textContent = status.backend?.command || "—";
+        $("log-path").textContent = status.backend?.log_path || "—";
+        $("log-tail").textContent = status.log_tail || "（暂无日志）";
+        document.querySelector(".sub").textContent = ok
+          ? "本地 DevEco 服务运行正常，可直接进入界面。"
+          : "后端未能就绪，按下方提示修复后重试。";
+      }
+
+      async function refresh() { render(await invoke("get_status")); }
+
+      $("btn-retry").onclick = async () => {
+        const btn = $("btn-retry");
+        btn.disabled = true; btn.textContent = "正在启动…";
+        try { render(await invoke("restart_backend")); } catch (e) { $("err-text").textContent = String(e); }
+        btn.disabled = false; btn.textContent = "↻ 重试启动服务";
+      };
+      $("btn-logs").onclick = () => invoke("open_logs");
+      $("btn-glass").onclick = () => invoke("switch_ui", { mode: "glass" });
+      $("btn-official").onclick = () => invoke("switch_ui", { mode: "official" });
+      $("btn-theme").onclick = () => {
+        curTheme = curTheme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = curTheme;
+        localStorage.setItem("deveco-glass-v1:theme", curTheme);
+      };
+      document.documentElement.dataset.theme = curTheme;
+
+      refresh();
+    })();
+  </script>
+</body>
+</html>
