@@ -29,12 +29,21 @@ def new_app_pids() -> list[str]:
     ]
 
 
+def serve_pids() -> set[str]:
+    try:
+        out = subprocess.check_output(["pgrep", "-f", "bin/deveco serve --port"], text=True)
+    except subprocess.CalledProcessError:
+        return set()
+    return set(out.split())
+
+
 def main() -> None:
     if not EXE.is_file():
         raise SystemExit("未找到打包后的客户端，请先运行 cargo tauri build --bundles app")
 
     if SOCK.exists() and not new_app_pids():
         SOCK.unlink()  # 清理旧版崩溃遗留的 socket
+    before_serve = serve_pids()
 
     p = subprocess.Popen([str(EXE)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     t0 = time.time()
@@ -54,7 +63,9 @@ def main() -> None:
     time.sleep(0.3)
     assert new_app_pids() == [], "进程残留"
     assert not SOCK.exists(), "socket 残留"
-    print("单实例压力测试通过：3 次启动仅 1 个进程，SIGTERM 后 socket 已清理")
+    leaked = serve_pids() - before_serve
+    assert not leaked, f"SIGTERM 后泄漏后端进程: {leaked}"
+    print("单实例压力测试通过：3 次启动仅 1 个进程，SIGTERM 后 socket 与后端均无残留")
 
 
 if __name__ == "__main__":

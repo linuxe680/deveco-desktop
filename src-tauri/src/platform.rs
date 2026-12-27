@@ -444,6 +444,13 @@ mod signal_guard {
         if pgid > 0 {
             unsafe {
                 libc::killpg(pgid, libc::SIGTERM);
+                // 给优雅退出 100ms 后补发 SIGKILL，避免 node/bun 包装进程忽略 SIGTERM 留下孤儿服务
+                let ts = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 100_000_000,
+                };
+                libc::nanosleep(&ts, std::ptr::null_mut());
+                libc::killpg(pgid, libc::SIGKILL);
             }
         }
         // 信号处理器直接 _exit，跳过 Tauri 的 cleanup_before_exit；
