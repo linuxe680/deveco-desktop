@@ -253,9 +253,17 @@
     el.crumbDir.textContent = state.directory ? baseName(state.directory) : "未选择工作目录";
   }
 
+  // 后端记忆插件（Auto Dream / Auto Extraction）会自动派生后台子会话，
+  // 这类会话不是用户主动发起的对话，不应混在主会话列表里。
+  function isMemorySubagentSession(s) {
+    const title = String(titleOf(s) || "");
+    return /^🧠\s*记忆(提取|整合|整理|维护)/.test(title) || /\(@[^)]*subagent\)/.test(title);
+  }
+
   function renderSessions() {
     const q = el.search.value.trim().toLowerCase();
     const list = state.sessions
+      .filter((s) => !isMemorySubagentSession(s))
       .filter((s) => !q || titleOf(s).toLowerCase().includes(q) || (s.directory || "").toLowerCase().includes(q))
       .sort((a, b) => (b.time?.updated || 0) - (a.time?.updated || 0));
     if (!list.length) {
@@ -732,7 +740,8 @@
     }
     state.sessionLimit = more ? state.sessionLimit + 100 : 100;
     try {
-      const list = (await get(`/session?limit=${state.sessionLimit}`)) || [];
+      const list = ((await get(`/session?limit=${state.sessionLimit}`)) || [])
+        .filter((s) => !isMemorySubagentSession(s));
       state.sessions = list;
       state.hasMoreSessions = list.length >= state.sessionLimit;
     } catch (e) {
@@ -1042,7 +1051,7 @@
           setHealth(true, "DevEco 在线"); break;
         case "session.created":
         case "session.updated":
-          if (p.info) {
+          if (p.info && !isMemorySubagentSession(p.info)) {
             const idx = state.sessions.findIndex((s) => s.id === p.info.id);
             if (idx >= 0) state.sessions[idx] = p.info; else state.sessions.unshift(p.info);
             renderSessions();

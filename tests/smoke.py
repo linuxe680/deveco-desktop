@@ -26,6 +26,10 @@ DIFFS = [{"file": "src/main.ts", "additions": 2, "deletions": 1, "patch": PATCH}
 TREE = [{"name": "config.json", "path": "config.json", "absolute": "/tmp/config.json",
          "type": "file", "ignored": False}]
 SESSION = {"id": "ses-active", "title": "Demo", "time": {"updated": 9999999999999}}
+MEMORY_SUBAGENT_SESSION = {
+    "id": "ses-memory", "title": "🧠 记忆整合 — Demo (@dream subagent)",
+    "time": {"updated": 99999999999999},
+}
 STATUS = {
     "platform": "macOS", "version": "0.2.0", "ui_mode": "glass", "port": 4096,
     "backend": {
@@ -75,7 +79,7 @@ def install_routes(page):
         elif "/config/providers" in url or "/config" in url:
             body = {"model": "demo/m", "providers": []}
         elif "/session?limit" in url:
-            body = [SESSION]
+            body = [SESSION, MEMORY_SUBAGENT_SESSION]
         elif "/diff" in url:
             body = DIFFS
         elif "/file/content" in url:
@@ -102,6 +106,7 @@ def test_glass(page):
 
     check(page.text_content("#app-version") == "v0.2.0", "版本号从 get_status 同步")
     check(page.locator("#session-list .session-item").count() == 1, "会话列表加载")
+    check("记忆整合" not in page.inner_text("#session-list"), "隐藏记忆插件自动派生子会话")
 
     # 会话隔离
     page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"p-other", sessionID:"ses-other", permission:"Bash"}})})')
