@@ -8,6 +8,26 @@
   const BASE = `http://127.0.0.1:${PORT}`;
   const LS = "deveco-glass-v1";
   const PREFS_KEY = LS + ":prefs";
+  const KBD_KEY = LS + ":kbd";
+  const KBD_DEFAULTS = {
+    newSession: "Mod+N",
+    settings: "Mod+,",
+    search: "Mod+F",
+    files: "Mod+E",
+    diff: "Mod+D",
+  };
+  function readKeymap() {
+    try { return { ...KBD_DEFAULTS, ...JSON.parse(localStorage.getItem(KBD_KEY) || "{}") }; }
+    catch (_) { return { ...KBD_DEFAULTS }; }
+  }
+  function matchKbd(e, spec) {
+    if (!spec) return false;
+    const parts = spec.split("+");
+    const key = parts.pop().toLowerCase();
+    const mod = parts.includes("Mod"), shift = parts.includes("Shift"), alt = parts.includes("Alt");
+    if (e.key.toLowerCase() !== key) return false;
+    return mod === (e.metaKey || e.ctrlKey) && shift === e.shiftKey && alt === e.altKey;
+  }
   const initialDir = qs.get("directory") || "";
 
   // 与 settings-panel.js 共享的偏好（localStorage 同一份 key）
@@ -135,7 +155,19 @@
   // 优先用本地打包的 markdown-it（支持表格 / 嵌套列表 / 任务列表等）；
   // 未加载时退回下面的轻量实现，保证纯静态打开也能用。
   const mdRenderer = window.markdownit ? (() => {
-    const md = window.markdownit({ html: false, linkify: true, breaks: true });
+    const md = window.markdownit({
+      html: false, linkify: true, breaks: true,
+      highlight: (str, lang) => {
+        const safeLang = String(lang || "").trim().split(/\s+/)[0];
+        if (safeLang && window.hljs && window.hljs.getLanguage(safeLang)) {
+          try {
+            const code = window.hljs.highlight(str, { language: safeLang, ignoreIllegals: true }).value;
+            return `<pre class="hljs"><code class="language-${esc(safeLang)}">${code}</code></pre>`;
+          } catch (_) {}
+        }
+        return `<pre class="hljs"><code>${esc(str)}</code></pre>`;
+      },
+    });
     const defaultLinkOpen = md.renderer.rules.link_open ||
       ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
     md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
@@ -310,6 +342,61 @@
     </div>`;
   }
 
+  function messageText(mid) {
+    return [...(state.parts.get(mid)?.values() || [])]
+      .filter((p) => p.type === "text" && !p.ignored)
+      .map((p) => p.text || "")
+      .join("\n\n");
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (_) { return false; }
+  }
+
+  async function handleMsgAction(e) {
+    const btn = e.target.closest(".msg-act");
+    if (!btn) return;
+    const mid = btn.dataset.mid;
+    const act = btn.dataset.act;
+    if (!state.messages.has(mid)) return;
+    if (act === "copy") {
+      toast(await copyToClipboard(messageText(mid)) ? "已复制消息" : "复制失败");
+    } else if (act === "reuse") {
+      const text = messageText(mid);
+      if (!text) return;
+      el.prompt.value = text;
+      autoGrow();
+      el.prompt.focus();
+      toast("已填入输入框，可直接编辑后发送");
+    } else if (act === "revert") {
+      if (!state.activeSession) return;
+      if (!confirm("回滚到这条消息？该消息及之后的消息将被删除，并尽量恢复文件状态。")) return;
+      try {
+        await post(`/session/${encodeURIComponent(state.activeSession)}/revert`, { messageID: mid });
+        toast("已回滚");
+        await loadMessages(state.activeSession);
+        await loadDiff();
+      } catch (err) {
+        toast("回滚失败：" + err.message);
+      }
+    }
+  }
+
   function renderThread() {
     const sid = state.activeSession;
     const nearBottom = el.threadScroll.scrollHeight - el.threadScroll.scrollTop - el.threadScroll.clientHeight < 140;
@@ -339,6 +426,10 @@
       el.thread.dataset.mode = "thread";
       el.thread.innerHTML = `<div class="msg-list"></div><div class="thread-approvals"></div><div class="thread-thinking"></div>`;
       list = el.thread.querySelector(".msg-list");
+      if (!list._actionsBound) {
+        list._actionsBound = true;
+        list.addEventListener("click", handleMsgAction);
+      }
     }
     const approvals = el.thread.querySelector(".thread-approvals");
     const thinking = el.thread.querySelector(".thread-thinking");
@@ -353,9 +444,16 @@
       const parts = [...(state.parts.get(info.id)?.values() || [])];
       const body = parts.map(cachedPartHtml).join("");
       const isUser = info.role === "user";
-      const html = `<div class="msg ${isUser ? "user" : "assistant"}" data-mid="${esc(info.id)}">
+      const mid = esc(info.id);
+      const actions = `<span class="msg-actions">
+        <button class="msg-act" data-act="copy" data-mid="${mid}" title="复制消息">复制</button>
+        ${isUser ? `<button class="msg-act" data-act="reuse" data-mid="${mid}" title="把内容填回输入框">重发</button>` : ""}
+        <button class="msg-act" data-act="revert" data-mid="${mid}" title="回滚到此消息（含之后的消息）">回滚</button>
+      </span>`;
+      const time = new Date(info.time?.created || Date.now()).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const html = `<div class="msg ${isUser ? "user" : "assistant"}" data-mid="${mid}">
         <div class="msg-body">
-          <div class="msg-meta">${isUser ? "你" : esc(info.modelID || info.agent || "DevEco Code")} · ${new Date(info.time?.created || Date.now()).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</div>
+          <div class="msg-meta"><span>${isUser ? "你" : esc(info.modelID || info.agent || "DevEco Code")} · ${time}</span>${actions}</div>
           <div class="bubble">${body || (isUser ? "" : "…")}</div>
         </div>
       </div>`;
@@ -460,6 +558,12 @@
     }
     if (el.health) el.health.hidden = !prefs.showStatus;
     if (el.filesBtn) el.filesBtn.hidden = !prefs.showFileTree;
+    const kbdNew = $("kbd-new");
+    if (kbdNew) {
+      kbdNew.textContent = (readKeymap().newSession || "")
+        .replace("Mod+", IS_MAC ? "⌘" : "Ctrl+")
+        .replace("Shift+", IS_MAC ? "⇧" : "Shift+");
+    }
     if (!prefs.showFileTree && state.inspectorView === "files") {
       state.inspectorView = "diff";
       $("file-tree-body").hidden = true;
@@ -636,6 +740,18 @@
     renderInspector();
   }
 
+  function diffHtml(patch) {
+    const text = String(patch || "");
+    if (!text) return `<div class="empty-side">（无补丁内容）</div>`;
+    return text.split("\n").map((line) => {
+      let cls = "";
+      if (line.startsWith("+") && !line.startsWith("+++")) cls = " add";
+      else if (line.startsWith("-") && !line.startsWith("---")) cls = " del";
+      else if (line.startsWith("@@")) cls = " hunk";
+      return `<div class="diff-line${cls}">${esc(line) || " "}</div>`;
+    }).join("");
+  }
+
   function renderInspector() {
     if (el.inspector.hidden || state.inspectorView !== "diff") return;
     if (!state.diffs.length) {
@@ -645,7 +761,7 @@
     el.inspectorBody.innerHTML = state.diffs.map((d, i) => `<details class="diff-file" ${i === 0 ? "open" : ""}>
       <summary><span class="d-name">${esc(d.file || "未命名文件")}</span>
         <span class="diff-add">+${d.additions || 0}</span><span class="diff-del">−${d.deletions || 0}</span></summary>
-      <div class="diff-patch">${esc(d.patch || "（无补丁内容）")}</div>
+      <div class="diff-patch">${diffHtml(d.patch)}</div>
     </details>`).join("");
   }
 
@@ -974,8 +1090,6 @@
   }
 
   function bind() {
-    const kbdNew = $("kbd-new");
-    if (kbdNew) kbdNew.textContent = IS_MAC ? "⌘N" : "Ctrl+N";
     el.health.style.cursor = "pointer";
     el.health.title = "点击检查 / 重启 DevEco 服务";
     el.health.onclick = () => { if (!el.health.classList.contains("ok")) restartBackend(); else loadBootstrap(); };
@@ -986,9 +1100,13 @@
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
     });
     document.addEventListener("keydown", (e) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); newSession(); }
-      if (mod && e.key === ",") { e.preventDefault(); openSettings(); }
+      if (document.body.classList.contains("settings-open")) return;
+      const map = readKeymap();
+      if (matchKbd(e, map.newSession)) { e.preventDefault(); newSession(); }
+      else if (matchKbd(e, map.settings)) { e.preventDefault(); openSettings(); }
+      else if (matchKbd(e, map.search)) { e.preventDefault(); $("btn-search").click(); }
+      else if (matchKbd(e, map.files)) { e.preventDefault(); if (!$("btn-files").hidden) $("btn-files").click(); }
+      else if (matchKbd(e, map.diff)) { e.preventDefault(); $("btn-diff").click(); }
     });
     $("btn-new").onclick = newSession;
     $("btn-rail-new").onclick = newSession;
@@ -1055,6 +1173,7 @@
       location.href = `diagnostics.html?${q}`;
     });
     window.addEventListener("deveco-prefs-changed", applyPrefs);
+    window.addEventListener("deveco-kbd-changed", applyPrefs);
     applyPrefs();
   }
 

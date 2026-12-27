@@ -379,7 +379,16 @@ html[data-theme="light"] .topbar { background: linear-gradient(180deg, rgba(255,
 .msg.user { align-items: flex-end; }
 .msg-body { max-width: 100%; min-width: 0; }
 .msg.user .msg-body { width: min(100%, 76%); display: flex; flex-direction: column; align-items: flex-end; }
-.msg-meta { font: 11px/1 var(--font-sans); color: var(--text-faint); margin-bottom: 5px; }
+.msg-meta { display: flex; align-items: center; gap: 8px; font: 11px/1 var(--font-sans); color: var(--text-faint); margin-bottom: 5px; }
+.msg-actions { margin-left: auto; display: inline-flex; gap: 6px; opacity: 0; transition: opacity .15s; }
+.msg:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
+.msg-act {
+  border: 1px solid var(--glass-border); background: var(--inset-bg); color: var(--text-dim);
+  border-radius: 6px; padding: 3px 7px; cursor: pointer;
+  font: 10.5px/1 var(--font-sans);
+}
+.msg-act:hover { background: var(--hover-bg); color: var(--text); }
+.msg-act[data-act="revert"]:hover { color: var(--err); border-color: rgba(255,122,144,.35); }
 .bubble {
   border-radius: 12px; padding: 10px 14px; font-size: 14px; line-height: 1.75;
   border: none; background: transparent;
@@ -494,6 +503,23 @@ html[data-theme="light"] .topbar { background: linear-gradient(180deg, rgba(255,
 .diff-file .d-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-add { color: var(--ok); } .diff-del { color: var(--err); }
 .diff-patch { max-height: 320px; overflow: auto; padding: 8px 10px; border-top: 1px solid var(--glass-border); font: 11.5px/1.6 var(--font-mono); white-space: pre; color: var(--text-dim); }
+.diff-line { white-space: pre-wrap; word-break: break-word; padding: 0 4px; }
+.diff-line.add { background: rgba(94,230,176,.12); color: var(--ok); }
+.diff-line.del { background: rgba(255,122,144,.12); color: var(--err); }
+.diff-line.hunk { color: var(--accent); }
+
+/* 代码块高亮（highlight.js 常用 token，跟随深浅主题） */
+.md pre.hljs { padding: 10px 12px; }
+.hljs-comment, .hljs-quote { color: var(--text-faint); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type { color: var(--accent-2); }
+.hljs-string, .hljs-regexp, .hljs-addition { color: var(--ok); }
+.hljs-number, .hljs-symbol, .hljs-bullet { color: var(--warn); }
+.hljs-title, .hljs-section, .hljs-built_in, .hljs-function .hljs-title { color: var(--accent); }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-params { color: var(--text-dim); }
+.hljs-meta, .hljs-doctag { color: var(--text-faint); }
+.hljs-deletion { color: var(--err); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }
 
 /* 弹层 */
 .modal-mask { position: fixed; inset: 0; z-index: 10; background: rgba(3,6,14,.55); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); display: grid; place-items: center; }

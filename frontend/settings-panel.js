@@ -11,6 +11,49 @@
   const LS = "deveco-glass-v1";
   const PREFS = LS + ":prefs";
   const HIDDEN = LS + ":hiddenModels";
+  const KBD_KEY = LS + ":kbd";
+  const KBD_DEFAULTS = {
+    newSession: "Mod+N",
+    settings: "Mod+,",
+    search: "Mod+F",
+    files: "Mod+E",
+    diff: "Mod+D",
+  };
+  const KBD_LABELS = {
+    newSession: "新建会话",
+    settings: "打开设置",
+    search: "搜索会话",
+    files: "显示 / 隐藏文件树",
+    diff: "显示 / 隐藏文件变更",
+  };
+  function readKeymap() {
+    try { return { ...KBD_DEFAULTS, ...JSON.parse(localStorage.getItem(KBD_KEY) || "{}") }; }
+    catch (_) { return { ...KBD_DEFAULTS }; }
+  }
+  let keymap = readKeymap();
+  let kbdCapture = null;
+  let kbdCaptureHandler = null;
+  function saveKeymap() {
+    localStorage.setItem(KBD_KEY, JSON.stringify(keymap));
+    window.dispatchEvent(new CustomEvent("deveco-kbd-changed"));
+  }
+  function formatKbd(spec) {
+    return String(spec || "—").split("+").map((p) => {
+      if (p === "Mod") return MOD;
+      if (p === "Shift") return IS_MAC ? "⇧" : "Shift";
+      if (p === "Alt") return IS_MAC ? "⌥" : "Alt";
+      return p;
+    }).join(IS_MAC ? "" : "+");
+  }
+  function captureSpec(e) {
+    const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    const parts = [];
+    if (e.metaKey || e.ctrlKey) parts.push("Mod");
+    if (e.shiftKey) parts.push("Shift");
+    if (e.altKey) parts.push("Alt");
+    parts.push(key);
+    return parts.join("+");
+  }
   const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
   const MOD = IS_MAC ? "⌘" : "Ctrl";
   const $ = (id) => document.getElementById(id);
@@ -143,6 +186,11 @@
   }
 
   function render() {
+    if (kbdCaptureHandler) {
+      document.removeEventListener("keydown", kbdCaptureHandler, true);
+      kbdCaptureHandler = null;
+      kbdCapture = null;
+    }
     const [title, sub] = TAB_TITLES[currentTab] || ["设置", ""];
     $("settings-tab-title").textContent = title;
     $("settings-tab-sub").textContent = sub;
@@ -195,13 +243,10 @@
 
   /* ---------- 快捷键 ---------- */
   function renderShortcuts() {
-    const rows = [
-      ["打开设置", `${MOD}+,`],
-      ["新建会话", `${MOD}+N`],
+    const fixed = [
       ["切换液态玻璃界面", `${MOD}+1`],
       ["切换官方界面", `${MOD}+2`],
       ["后端诊断与日志", `${MOD}+Shift+D`],
-      ["关闭当前面板", "Esc"],
       ["发送消息", "Enter"],
       ["换行", "Shift+Enter"],
       ["命令面板（官方界面）", `${MOD}+K`],
@@ -209,13 +254,16 @@
       ["切换侧栏（官方界面）", `${MOD}+B`],
       ["复制会话（官方界面）", `${MOD}+Shift+C`],
     ];
+    const custom = Object.keys(KBD_LABELS).map((key) =>
+      `<div class="sv2-kbd"><span>${KBD_LABELS[key]}</span><kbd class="sv2-kbd-edit" data-kbd="${key}" title="点击后按下新组合键；Esc 取消，Backspace 清除">${formatKbd(keymap[key])}</kbd></div>`
+    ).join("");
     return `
       <div class="settings-v2-tab-header"><h2 class="settings-v2-tab-title">快捷键</h2></div>
       <div class="settings-v2-tab-body">
         <div class="sv2-search"><span>⌕</span><input id="sv2-kbd-filter" type="search" placeholder="搜索快捷键…" autocomplete="off" /></div>
-        ${section("桌面壳", `<div class="sv2-kbd-list" id="sv2-kbd-list">${rows.map(([k, v]) =>
+        ${section("自定义（点击按键重新绑定）", `<div class="sv2-kbd-list" id="sv2-kbd-list">${custom}${fixed.map(([k, v]) =>
           `<div class="sv2-kbd"><span>${k}</span><kbd>${v}</kbd></div>`).join("")}</div>`)}
-        <p class="sv2-hint">官方界面的命令快捷键可在「官方设置 → 快捷键」中自定义。</p>
+        <p class="sv2-hint">点击上方高亮按键即可录制新组合；Esc 取消，Backspace 清除。官方界面的命令快捷键可在「官方设置 → 快捷键」中自定义。</p>
       </div>`;
   }
 
@@ -406,6 +454,32 @@
           el.hidden = !!q && !el.textContent.toLowerCase().includes(q);
         });
       };
+      keymap = readKeymap();
+      $("settings-content").querySelectorAll("[data-kbd]").forEach((kbd) => {
+        kbd.onclick = () => {
+          if (kbdCapture) kbdCapture.classList.remove("recording");
+          kbdCapture = kbd;
+          kbd.classList.add("recording");
+          kbd.textContent = "请按键…";
+        };
+      });
+      kbdCaptureHandler = (e) => {
+        if (!kbdCapture) return;
+        e.preventDefault(); e.stopPropagation();
+        if (["Meta", "Control", "Shift", "Alt"].includes(e.key)) return;
+        const key = kbdCapture.dataset.kbd;
+        if (e.key === "Escape") {
+          kbdCapture.textContent = formatKbd(keymap[key]);
+        } else if (e.key === "Backspace") {
+          delete keymap[key]; saveKeymap();
+        } else {
+          keymap[key] = captureSpec(e); saveKeymap();
+        }
+        kbdCapture.classList.remove("recording");
+        kbdCapture = null;
+        render();
+      };
+      document.addEventListener("keydown", kbdCaptureHandler, true);
     }
     if (currentTab === "servers") {
       content.querySelectorAll("[data-act]").forEach((b) => {
@@ -556,7 +630,7 @@
       if (!window.__TAURI_INTERNALS__?.invoke) location.href = BASE + "/";
     };
     document.addEventListener("keydown", (e) => {
-      if (!isOpen()) return;
+      if (!isOpen() || kbdCapture) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
       if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); e.stopPropagation(); close(); }
     }, true);

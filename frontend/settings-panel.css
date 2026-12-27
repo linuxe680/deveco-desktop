@@ -927,6 +927,11 @@ html[data-theme="light"] .settings-drawer .settings-nav { background: rgba(255,2
   padding: 3px 7px; border-radius: 6px; font-size: 11px;
   background: var(--inset-bg); border: 1px solid var(--side-border); color: var(--text-dim);
 }
+.settings-drawer .sv2-kbd-edit { cursor: pointer; color: var(--accent); }
+.settings-drawer .sv2-kbd-edit:hover { border-color: var(--accent); }
+.settings-drawer .sv2-kbd-edit.recording {
+  background: var(--active-bg); color: var(--text); border-color: var(--accent);
+}
 .settings-drawer b { font-weight: 600; }
 .settings-drawer .sv2-scroll-y { max-height: 320px; overflow-y: auto; }
 
