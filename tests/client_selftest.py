@@ -5,12 +5,14 @@
 等待应用把窗口 URL、DOM、IPC 状态与真实后端健康度写入 selftest.json 后退出。
 """
 
+import argparse
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +53,26 @@ def release_single_instance_lock() -> None:
         time.sleep(0.1)
 
 
+def cleanup_session(port: int, sid: str) -> None:
+    """删除自检对话产生的测试会话，避免污染用户历史。"""
+    if not sid:
+        return
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/session/{sid}", method="DELETE"
+        )
+        with urllib.request.urlopen(req, timeout=5):
+            pass
+        print(f"已清理测试会话: {sid}")
+    except Exception as e:
+        print(f"清理测试会话失败（{sid}）: {e}")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="真实 Tauri 客户端端到端自检")
+    parser.add_argument("--prompt", help="通过真实对话框发送这条消息并等待回复")
+    args = parser.parse_args()
+
     client = find_client()
     release_single_instance_lock()
     if REPORT.exists():
@@ -59,6 +80,9 @@ def main() -> None:
 
     env = os.environ.copy()
     env["DEVECO_CLIENT_SELFTEST"] = "1"
+    if args.prompt:
+        env["DEVECO_CLIENT_SELFTEST_PROMPT"] = args.prompt
+    timeout = 35 + (50 if args.prompt else 0)
     print(f"启动真实客户端: {client}")
     started = time.time()
     try:
@@ -68,10 +92,10 @@ def main() -> None:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=35,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise SystemExit("客户端自检超时（35 秒）")
+        raise SystemExit(f"客户端自检超时（{timeout} 秒）")
 
     elapsed = time.time() - started
     if not REPORT.is_file():
@@ -90,9 +114,23 @@ def main() -> None:
         ("get_status IPC 成功", bool(report.get("status", {}).get("ok"))),
         ("真实后端健康", bool(report.get("health", {}).get("healthy"))),
     ]
+    dialog = report.get("dialog")
+    if args.prompt:
+        checks += [
+            ("对话框点击发送", bool(dialog and dialog.get("sent"))),
+            ("用户消息已渲染", bool(dialog and dialog.get("userMessages", 0) >= 1)),
+            ("收到 assistant 回复", bool(dialog and dialog.get("replyText") and not dialog.get("timeout"))),
+        ]
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(f"  [{'OK' if ok else 'FAIL'}] {name}")
+    if dialog and dialog.get("sessionID"):
+        if dialog["sessionID"] == dialog.get("previousSessionID"):
+            print("跳过清理：未创建独立测试会话，避免误删用户数据")
+        elif not dialog.get("cleaned"):
+            cleanup_session(report.get("status", {}).get("port", 4096), dialog["sessionID"])
+        else:
+            print(f"测试会话已在客户端内清理: {dialog['sessionID']}")
     if failed:
         raise SystemExit(f"客户端自检失败: {', '.join(failed)}")
     print(f"\n真实客户端自检全部通过（{elapsed:.1f}s）")

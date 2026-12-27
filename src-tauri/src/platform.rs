@@ -463,6 +463,16 @@ mod signal_guard {
         BACKEND_PGID.store(0, Ordering::SeqCst);
     }
 
+    /// 兜底强杀已记录的后端进程组，即使 child handle 已丢失也不留孤儿服务。
+    pub fn kill_pgid() {
+        let pgid = BACKEND_PGID.swap(0, Ordering::SeqCst);
+        if pgid > 0 {
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+
     pub fn install() {
         let handler = handle_terminate as *const () as usize;
         unsafe {
@@ -487,6 +497,10 @@ pub fn set_backend_pgid(pid: u32) {
 pub fn clear_backend_pgid() {
     signal_guard::clear_pgid();
 }
+#[cfg(unix)]
+pub fn kill_backend_pgid() {
+    signal_guard::kill_pgid();
+}
 
 #[cfg(not(unix))]
 pub fn install_terminate_handler() {}
@@ -494,6 +508,8 @@ pub fn install_terminate_handler() {}
 pub fn set_backend_pgid(_pid: u32) {}
 #[cfg(not(unix))]
 pub fn clear_backend_pgid() {}
+#[cfg(not(unix))]
+pub fn kill_backend_pgid() {}
 
 /// 终止由本应用启动的后端及其整棵子进程树。
 /// Unix 使用进程组 + SIGTERM/SIGKILL；Windows 使用 taskkill /T /F。
@@ -505,11 +521,10 @@ pub fn terminate_process_tree(child: &mut std::process::Child) {
         unsafe {
             libc::killpg(pid as libc::pid_t, libc::SIGTERM);
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                return;
-            }
+        // 不能因 node 包装进程先退出就提前返回：它可能已 fork 出仍监听端口的子进程。
+        // 给优雅退出短暂窗口后，无条件向整个进程组补发 SIGKILL。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        while std::time::Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
             std::thread::sleep(std::time::Duration::from_millis(80));
         }
         unsafe {

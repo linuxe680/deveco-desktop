@@ -494,9 +494,12 @@ fn install_panic_hook() {
 }
 
 /// 真实客户端自检脚本：仅在 DEVECO_CLIENT_SELFTEST=1 时注入，
-/// 采集窗口 URL、DOM、IPC 状态与真实后端健康度后写 selftest.json 并退出。
-fn selftest_js() -> String {
+/// 采集窗口 URL、DOM、IPC 状态与真实后端健康度；若提供 PROMPT，
+/// 还会通过真实输入框发送对话并等待 SSE 渲染出回复，最后写 selftest.json 并退出。
+fn selftest_js(prompt: Option<&str>) -> String {
+    let prompt_json = serde_json::to_string(prompt.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
     r#"(function(){
+  var PROMPT=__PROMPT_JSON__;
   var errors=[];
   window.addEventListener("error",function(e){errors.push(String(e.message||"error"));});
   window.addEventListener("unhandledrejection",function(e){errors.push(String(e.reason&&e.reason.message||e.reason));});
@@ -515,10 +518,51 @@ fn selftest_js() -> String {
       var r=await fetch("http://127.0.0.1:"+st.port+"/global/health");
       report.health=await r.json();
     }catch(e){report.error=String(e);}
+    if(PROMPT){
+      var start=Date.now();
+      var prevSid=JSON.parse(localStorage.getItem("deveco-glass-v1:state")||"{}").activeSession||"";
+      var newBtn=document.getElementById("btn-new");
+      if(newBtn)newBtn.click();
+      await new Promise(function(r){setTimeout(r,500);});
+      var input=document.getElementById("prompt");
+      var send=document.getElementById("btn-send");
+      report.dialog={sent:false,prompt:PROMPT,previousSessionID:prevSid};
+      if(input&&send){
+        input.value=PROMPT;
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        send.click();
+        report.dialog.sent=true;
+        var deadline=Date.now()+45000;
+        while(Date.now()<deadline){
+          await new Promise(function(r){setTimeout(r,400);});
+          var users=document.querySelectorAll(".msg.user .bubble");
+          var bots=document.querySelectorAll(".msg.assistant .bubble");
+          var reply=bots.length?bots[bots.length-1].textContent.trim():"";
+          var userText=users.length?users[users.length-1].textContent.trim():"";
+          var sid=JSON.parse(localStorage.getItem("deveco-glass-v1:state")||"{}").activeSession||"";
+          if(users.length&&userText.indexOf(PROMPT)>=0&&reply&&reply!=="…"&&sid&&sid!==prevSid){
+            report.dialog={
+              sent:true,
+              userMessages:users.length,
+              assistantMessages:bots.length,
+              replyText:reply.slice(0,400),
+              elapsedMs:Date.now()-start,
+              previousSessionID:prevSid,
+              sessionID:sid
+            };
+            // 在客户端关闭自启后端之前删除测试会话，避免污染用户历史
+            await fetch("http://127.0.0.1:"+st.port+"/session/"+encodeURIComponent(sid),{method:"DELETE"}).catch(function(){});
+            report.dialog.cleaned=true;
+            break;
+          }
+        }
+        if(!report.dialog.replyText)report.dialog.timeout=true;
+      }else{report.dialog.error="missing prompt or send button";}
+    }
     try{await window.__TAURI_INTERNALS__.invoke("selftest_report",{report:report});}catch(e){}
   },2500);
 })();"#
-        .to_string()
+        .replace("__PROMPT_JSON__", &prompt_json)
 }
 
 pub fn run() {
@@ -606,7 +650,8 @@ pub fn run() {
             }
 
             if std::env::var_os("DEVECO_CLIENT_SELFTEST").is_some() {
-                let _ = window.eval(selftest_js());
+                let prompt = std::env::var("DEVECO_CLIENT_SELFTEST_PROMPT").ok();
+                let _ = window.eval(selftest_js(prompt.as_deref()));
             }
 
             let menu = build_menu(&*app, &mode)?;
@@ -728,6 +773,28 @@ mod tests {
             if std::env::var("DEVECO_DUMP_INIT_SCRIPT").is_err() {
                 let _ = std::fs::remove_file(&path);
             }
+        }
+    }
+
+    #[test]
+    fn selftest_script_is_valid_javascript() {
+        for prompt in [None, Some("请只回复两个字：通过")] {
+            let script = selftest_js(prompt);
+            let path =
+                std::env::temp_dir().join(format!("deveco-selftest-{}.js", std::process::id()));
+            std::fs::write(&path, &script).expect("write selftest script");
+            if let Ok(out) = std::process::Command::new("node")
+                .arg("--check")
+                .arg(&path)
+                .output()
+            {
+                assert!(
+                    out.status.success(),
+                    "selftest JS syntax error: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

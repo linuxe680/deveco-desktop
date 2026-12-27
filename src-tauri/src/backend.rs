@@ -242,7 +242,8 @@ impl BackendManager {
             }
             guard.status.owned = false;
         }
-        // 先终止进程树，再清空信号处理器里的 pgid，避免退出信号落在两者之间时漏杀
+        // 先终止进程树，再对记录的 pgid 补一次强杀兜底，最后清空 pgid
+        platform::kill_backend_pgid();
         platform::clear_backend_pgid();
     }
 }

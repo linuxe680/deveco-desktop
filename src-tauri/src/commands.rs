@@ -246,6 +246,8 @@ pub fn selftest_report(report: serde_json::Value, app: AppHandle) -> Result<(), 
     }
     let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    // app.exit() 可能绕过 RunEvent::Exit，显式回收本进程启动的后端，避免自检泄漏 deveco serve。
+    app.state::<AppState>().backend.shutdown();
     app.exit(0);
     Ok(())
 }
