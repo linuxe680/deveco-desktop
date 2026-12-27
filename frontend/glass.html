@@ -75,6 +75,7 @@
         <div class="topbar-right">
           <span class="status-pill" id="status-pill" hidden><span class="pulse"></span>执行中</span>
           <button class="chip-btn" id="btn-theme" title="切换明暗主题">◐ <span>主题</span></button>
+          <button class="chip-btn" id="btn-files" title="查看工作区文件树">▤ <span>文件</span></button>
           <button class="chip-btn" id="btn-diff" title="查看文件变更">◇ <span>变更</span><em id="diff-count" hidden>0</em></button>
         </div>
       </header>
@@ -108,13 +109,17 @@
       </div>
     </main>
 
-    <!-- 右侧变更 / 审批抽屉 -->
+    <!-- 右侧变更 / 文件树抽屉 -->
     <aside class="inspector" id="inspector" hidden>
       <div class="inspector-head">
-        <span>文件变更</span>
+        <div class="inspector-tabs">
+          <button class="inspector-tab active" id="tab-diff" data-view="diff">变更</button>
+          <button class="inspector-tab" id="tab-files" data-view="files">文件</button>
+        </div>
         <button class="icon-btn small" id="btn-close-inspector">×</button>
       </div>
       <div class="inspector-body" id="inspector-body"></div>
+      <div class="inspector-body" id="file-tree-body" hidden></div>
     </aside>
   </div>
 
@@ -149,7 +154,7 @@
             <button class="settings-tab-btn" data-tab="providers"><span class="tab-icon">◈</span>提供商</button>
             <button class="settings-tab-btn" data-tab="models"><span class="tab-icon">✧</span>模型</button>
           </div>
-          <div class="settings-nav-footer"><span>DevEco Code</span><span>v0.2.0</span></div>
+          <div class="settings-nav-footer"><span>DevEco Code</span><span id="app-version">v0.2.0</span></div>
         </aside>
         <div class="settings-main">
           <header class="settings-topbar">
@@ -167,6 +172,7 @@
     </div>
   </div>
 
+  <script src="./vendor/markdown-it.min.js"></script>
   <script src="./settings-panel.js"></script>
   <script src="./glass.js"></script>
 </body>

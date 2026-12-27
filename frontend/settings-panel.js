@@ -174,7 +174,7 @@
         `)}
         ${section("会话与显示", `
           ${row("显示推理摘要", "在时间线中显示模型推理摘要", sw("showReasoningSummaries"))}
-          ${row("显示文件树", "在侧边显示工作区文件树（官方界面生效）", sw("showFileTree"))}
+          ${row("显示文件树", "在右侧抽屉显示工作区文件树，点击文件可插入 @ 路径引用", sw("showFileTree"))}
           ${row("显示搜索", "在侧栏显示会话搜索", sw("showSearch"))}
           ${row("显示状态栏", "显示底部状态与连接信息", sw("showStatus"))}
           ${row("显示自定义 Agent", "在 Agent 列表中包含自定义 Agent", sw("showCustomAgents"))}

@@ -46,6 +46,7 @@
     agent: $("agent-select"), model: $("model-select"),
     health: $("health"), inspector: $("inspector"), inspectorBody: $("inspector-body"),
     diffBtn: $("btn-diff"), diffCount: $("diff-count"),
+    filesBtn: $("btn-files"),
     modalMask: $("modal-mask"), dirInput: $("dir-input"),
   };
 
@@ -59,6 +60,10 @@
     permissions: [],
     questions: [],
     diffs: [],
+    inspectorView: "diff",
+    fileTree: [],
+    dirCache: new Map(),
+    expandedDirs: new Set(),
     agents: [],
     agentsRaw: [],
     providers: [],
@@ -72,7 +77,7 @@
   };
 
   function persist(obj) {
-    try { localStorage.setItem(LS + ":state", JSON.stringify(obj)); } catch (_) {}
+    try { localStorage.setItem(LS + ":state", JSON.stringify({ ...obj, workspaces: state.workspaces })); } catch (_) {}
   }
   function restore() {
     try { return JSON.parse(localStorage.getItem(LS + ":state") || "{}"); } catch (_) { return {}; }
@@ -127,7 +132,27 @@
   const titleOf = (s) => s.title || s.summary?.title || short(s.slug || s.id, 34) || "新会话";
   const baseName = (p) => String(p || "").split("/").filter(Boolean).pop() || p;
 
+  // 优先用本地打包的 markdown-it（支持表格 / 嵌套列表 / 任务列表等）；
+  // 未加载时退回下面的轻量实现，保证纯静态打开也能用。
+  const mdRenderer = window.markdownit ? (() => {
+    const md = window.markdownit({ html: false, linkify: true, breaks: true });
+    const defaultLinkOpen = md.renderer.rules.link_open ||
+      ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
+    md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+      tokens[idx].attrSet("target", "_blank");
+      tokens[idx].attrSet("rel", "noreferrer");
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    };
+    return md;
+  })() : null;
+
   function markdown(src) {
+    if (mdRenderer) {
+      return mdRenderer.render(String(src || "")).replace(
+        /<li>\[([ xX])\]\s/g,
+        (_, mark) => `<li class="task-list-item"><input type="checkbox" disabled${mark.trim() ? " checked" : ""}> `
+      );
+    }
     const codeBlocks = [];
     let text = esc(src || "").replace(/```([^\n`]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const i = codeBlocks.length;
@@ -197,6 +222,18 @@
     el.sessionList.querySelectorAll(".session-item").forEach((b) => {
       b.onclick = () => openSession(b.dataset.sid);
     });
+  }
+
+  // part 渲染缓存：SSE 推送时同一 part 对象引用不变就复用 HTML，
+  // 避免流式输出时每次都重新解析整段 markdown。
+  const partHtmlCache = new Map();
+  function cachedPartHtml(part) {
+    if (!part || !part.id) return partHtml(part);
+    const hit = partHtmlCache.get(part.id);
+    if (hit && hit.part === part) return hit.html;
+    const html = partHtml(part);
+    partHtmlCache.set(part.id, { part, html });
+    return html;
   }
 
   function partHtml(part) {
@@ -284,39 +321,85 @@
       .sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
 
     if (!infos.length && !state.permissions.length && !state.questions.length) {
-      el.thread.innerHTML = emptyHero();
-      el.thread.querySelectorAll(".starter").forEach((b) => {
-        b.onclick = () => { el.prompt.value = b.dataset.starter + "："; el.prompt.focus(); };
-      });
+      if (el.thread.dataset.mode !== "hero") {
+        el.thread.dataset.mode = "hero";
+        el.thread.innerHTML = emptyHero();
+        el.thread.querySelectorAll(".starter").forEach((b) => {
+          b.onclick = () => { el.prompt.value = b.dataset.starter + "："; el.prompt.focus(); };
+        });
+      }
       el.crumbTitle.textContent = sid ? titleOf(state.sessions.find((s) => s.id === sid) || {}) : "新会话";
+      updateSendButton();
       return;
     }
 
-    let html = "";
+    // 固定骨架：消息列表 / 审批区 / 思考区，后续只更新变化的消息节点
+    let list = el.thread.querySelector(".msg-list");
+    if (!list) {
+      el.thread.dataset.mode = "thread";
+      el.thread.innerHTML = `<div class="msg-list"></div><div class="thread-approvals"></div><div class="thread-thinking"></div>`;
+      list = el.thread.querySelector(".msg-list");
+    }
+    const approvals = el.thread.querySelector(".thread-approvals");
+    const thinking = el.thread.querySelector(".thread-thinking");
+
+    const existing = new Map();
+    for (const node of list.children) {
+      if (node.dataset && node.dataset.mid) existing.set(node.dataset.mid, node);
+    }
+
+    const ordered = [];
     for (const info of infos) {
       const parts = [...(state.parts.get(info.id)?.values() || [])];
-      const body = parts.map(partHtml).join("");
+      const body = parts.map(cachedPartHtml).join("");
       const isUser = info.role === "user";
-      html += `<div class="msg ${isUser ? "user" : "assistant"}">
+      const html = `<div class="msg ${isUser ? "user" : "assistant"}" data-mid="${esc(info.id)}">
         <div class="msg-body">
           <div class="msg-meta">${isUser ? "你" : esc(info.modelID || info.agent || "DevEco Code")} · ${new Date(info.time?.created || Date.now()).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</div>
           <div class="bubble">${body || (isUser ? "" : "…")}</div>
         </div>
       </div>`;
+      let node = existing.get(info.id);
+      if (node) {
+        if (node._html !== html) {
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html;
+          node.innerHTML = tmp.firstElementChild.innerHTML;
+          node._html = html;
+        }
+      } else {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = html;
+        node = tmp.firstElementChild;
+        node._html = html;
+      }
+      ordered.push(node);
     }
-    html += renderApprovals();
+
+    // 清理已删除的消息节点
+    const alive = new Set(infos.map((m) => m.id));
+    for (const [id, node] of existing) {
+      if (!alive.has(id)) node.remove();
+    }
+    // 只有顺序不一致时才移动节点
+    ordered.forEach((node, i) => {
+      if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
+    });
+
+    approvals.innerHTML = renderApprovals();
+    bindApprovals(approvals);
+
     const st = state.status.get(sid);
-    if (st && (st.type === "busy" || st.type === "retry")) {
-      html += `<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>${st.type === "retry" ? "重试中…" : "DevEco Code 正在工作…"}</div>`;
-    }
-    el.thread.innerHTML = html;
-    bindApprovals();
+    thinking.innerHTML = (st && (st.type === "busy" || st.type === "retry"))
+      ? `<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>${st.type === "retry" ? "重试中…" : "DevEco Code 正在工作…"}</div>`
+      : "";
+
     if (state.autoScroll) el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
     updateSendButton();
   }
 
-  function bindApprovals() {
-    el.thread.querySelectorAll("[data-perm]").forEach((card) => {
+  function bindApprovals(root = el.thread) {
+    root.querySelectorAll("[data-perm]").forEach((card) => {
       const id = card.dataset.perm;
       card.querySelectorAll("[data-reply]").forEach((b) => {
         b.onclick = async () => {
@@ -326,7 +409,7 @@
         };
       });
     });
-    el.thread.querySelectorAll("[data-question]").forEach((card) => {
+    root.querySelectorAll("[data-question]").forEach((card) => {
       const id = card.dataset.question;
       card.querySelectorAll("[data-opt]").forEach((b) => {
         b.onclick = async () => {
@@ -358,7 +441,7 @@
   function renderAgents() {
     const current = el.agent.value;
     const list = (state.agentsRaw || []).filter((a) =>
-      prefs.showCustomAgents || (a && a.builtIn !== false && a.source !== "custom"));
+      prefs.showCustomAgents || (a && a.native !== false));
     el.agent.innerHTML = `<option value="">默认 Agent</option>` +
       list.map((a) => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join("");
     if ([...el.agent.options].some((o) => o.value === current)) el.agent.value = current;
@@ -376,6 +459,15 @@
       }
     }
     if (el.health) el.health.hidden = !prefs.showStatus;
+    if (el.filesBtn) el.filesBtn.hidden = !prefs.showFileTree;
+    if (!prefs.showFileTree && state.inspectorView === "files") {
+      state.inspectorView = "diff";
+      $("file-tree-body").hidden = true;
+      $("inspector-body").hidden = false;
+      el.diffBtn.classList.add("on");
+      el.filesBtn.classList.remove("on");
+      document.querySelectorAll(".inspector-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === "diff"));
+    }
     renderAgents();
     updateSendButton();
   }
@@ -392,6 +484,7 @@
 
   // ---------- 数据加载 ----------
   async function loadBootstrap() {
+    const saved = restore();
     try {
       const health = await get("/global/health");
       setHealth(!!health?.healthy, health ? `DevEco ${health.version}` : "服务异常");
@@ -405,7 +498,10 @@
       const ranked = [...(projects || [])]
         .filter((p) => p.worktree)
         .sort((a, b) => (b.time?.updated || 0) - (a.time?.updated || 0));
-      state.workspaces = [...new Set(ranked.map((p) => p.worktree))];
+      state.workspaces = [...new Set([
+        ...ranked.map((p) => p.worktree),
+        ...(Array.isArray(saved.workspaces) ? saved.workspaces : []),
+      ])];
       state.rankedWorkspaces = state.workspaces;
       state.agentsRaw = agents || [];
       // 只列 /config/providers 中已配置 provider 的真实模型；未配置密钥的 provider 一律不出现
@@ -420,7 +516,6 @@
       renderModelOptions();
     } catch (e) { console.warn("bootstrap", e); }
 
-    const saved = restore();
     if (initialDir) {
       state.directory = initialDir;
       if (!state.workspaces.includes(initialDir)) state.workspaces.unshift(initialDir);
@@ -468,6 +563,7 @@
       const list = (await get(`/session/${encodeURIComponent(sid)}/message`)) || [];
       state.messages.clear();
       state.parts.clear();
+      partHtmlCache.clear();
       for (const m of list) {
         if (!m?.info) continue;
         state.messages.set(m.info.id, m.info);
@@ -488,13 +584,39 @@
     persist({ directory: state.directory, activeSession: sid });
     renderSessions();
     await loadMessages(sid);
+    await loadPending();
     await loadDiff();
+  }
+
+  // 从后端恢复当前会话待处理的授权 / 提问（页面刷新、切换会话、SSE 重连后都不会丢）
+  async function loadPending() {
+    const sid = state.activeSession;
+    try {
+      const [perms, qs] = await Promise.all([
+        get("/permission").catch(() => []),
+        get("/question").catch(() => []),
+      ]);
+      const merge = (existing, incoming) => {
+        const map = new Map();
+        for (const item of existing) if (item && item.id) map.set(item.id, item);
+        for (const item of incoming || []) {
+          if (!item || !item.id) continue;
+          if (sid && item.sessionID && item.sessionID !== sid) continue;
+          map.set(item.id, item);
+        }
+        return [...map.values()];
+      };
+      state.permissions = merge(state.permissions, perms);
+      state.questions = merge(state.questions, qs);
+      queueRender();
+    } catch (_) {}
   }
 
   function newSession() {
     state.activeSession = "";
     state.messages.clear();
     state.parts.clear();
+    partHtmlCache.clear();
     state.permissions = [];
     state.questions = [];
     state.diffs = [];
@@ -515,7 +637,7 @@
   }
 
   function renderInspector() {
-    if (el.inspector.hidden) return;
+    if (el.inspector.hidden || state.inspectorView !== "diff") return;
     if (!state.diffs.length) {
       el.inspectorBody.innerHTML = `<div class="empty-side">当前会话暂无文件变更</div>`;
       return;
@@ -527,13 +649,107 @@
     </details>`).join("");
   }
 
+  // ---------- 文件树（基于官方 /file?path= 懒加载） ----------
+  async function loadFileTree() {
+    const body = $("file-tree-body");
+    if (!body) return;
+    if (!state.directory) {
+      state.fileTree = [];
+      state.dirCache.clear();
+      body.innerHTML = `<div class="empty-side">请先选择工作目录</div>`;
+      return;
+    }
+    state.dirCache.clear();
+    state.expandedDirs = new Set(["."]);
+    try {
+      state.dirCache.set(".", (await get("/file?path=.")) || []);
+    } catch (_) {
+      state.dirCache.set(".", []);
+    }
+    renderFileTree();
+  }
+
+  async function toggleDir(path) {
+    if (state.expandedDirs.has(path)) {
+      state.expandedDirs.delete(path);
+      renderFileTree();
+      return;
+    }
+    state.expandedDirs.add(path);
+    if (!state.dirCache.has(path)) {
+      try {
+        state.dirCache.set(path, (await get("/file?path=" + encodeURIComponent(path))) || []);
+      } catch (_) {
+        state.dirCache.set(path, []);
+      }
+    }
+    renderFileTree();
+  }
+
+  function renderFileTree() {
+    const body = $("file-tree-body");
+    if (!body || body.hidden) return;
+    const root = state.dirCache.get(".") || [];
+    if (!root.length) {
+      body.innerHTML = `<div class="empty-side">目录为空或无法读取</div>`;
+      return;
+    }
+    const nodeHtml = (item, depth) => {
+      const isDir = item.type === "directory";
+      const expanded = isDir && state.expandedDirs.has(item.path);
+      const pad = 8 + depth * 14;
+      const row = `<div class="tree-row${item.ignored ? " ignored" : ""}" style="padding-left:${pad}px" data-path="${esc(item.path)}" data-type="${isDir ? "dir" : "file"}"><span class="tree-icon">${isDir ? (expanded ? "▾" : "▸") : "·"}</span><span class="tree-name" title="${esc(item.absolute || item.path)}">${esc(item.name)}</span></div>`;
+      if (!isDir || !expanded) return row;
+      return row + (state.dirCache.get(item.path) || []).map((c) => nodeHtml(c, depth + 1)).join("");
+    };
+    body.innerHTML = root.map((it) => nodeHtml(it, 0)).join("");
+    body.querySelectorAll(".tree-row").forEach((row) => {
+      row.onclick = () => {
+        if (row.dataset.type === "dir") toggleDir(row.dataset.path);
+        else {
+          el.prompt.value = (el.prompt.value ? el.prompt.value + " " : "") + "@" + row.dataset.path;
+          autoGrow(); el.prompt.focus();
+        }
+      };
+    });
+  }
+
+  function openInspector(view) {
+    state.inspectorView = view;
+    el.inspector.hidden = false;
+    el.diffBtn.classList.toggle("on", view === "diff");
+    el.filesBtn.classList.toggle("on", view === "files");
+    document.querySelectorAll(".inspector-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+    $("inspector-body").hidden = view !== "diff";
+    $("file-tree-body").hidden = view !== "files";
+    if (view === "diff") loadDiff(); else loadFileTree();
+  }
+
+  function closeInspector() {
+    el.inspector.hidden = true;
+    el.diffBtn.classList.remove("on");
+    el.filesBtn.classList.remove("on");
+  }
+
   // ---------- SSE ----------
   function connectSSE() {
     if (state.sse) { state.sse.close(); state.sse = null; }
     const url = BASE + "/event?directory=" + encodeURIComponent(state.directory || "");
     const es = new EventSource(url);
     state.sse = es;
-    es.onopen = () => setHealth(true, `DevEco ${state.configModel ? "已连接" : "在线"}`);
+    let connectedOnce = false;
+    es.onopen = () => {
+      setHealth(true, `DevEco ${state.configModel ? "已连接" : "在线"}`);
+      if (connectedOnce) {
+        // 断线重连：补齐断线期间可能错过的消息、变更与待处理审批
+        if (state.activeSession) {
+          loadMessages(state.activeSession);
+          loadDiff();
+        }
+        loadPending();
+      }
+      connectedOnce = true;
+    };
     es.onerror = () => setHealth(false, "事件流重连中");
 
     es.onmessage = (ev) => {
@@ -596,7 +812,8 @@
         case "permission.asked":
         case "permission.v2.asked":
           if (p.id) {
-            state.permissions.push(p);
+            const idx = state.permissions.findIndex((x) => x.id === p.id);
+            if (idx >= 0) state.permissions[idx] = p; else state.permissions.push(p);
             if (prefs.notifyPermissions) notifyDesktop("DevEco Code · 需要授权", p.permission || "工具调用");
             queueRender();
           }
@@ -607,7 +824,8 @@
         case "question.asked":
         case "question.v2.asked":
           if (p.id) {
-            state.questions.push(p);
+            const idx = state.questions.findIndex((x) => x.id === p.id);
+            if (idx >= 0) state.questions[idx] = p; else state.questions.push(p);
             if (prefs.notifyPermissions) notifyDesktop("DevEco Code · 需要你的回答", p.questions?.[0]?.header || "请选择");
             queueRender();
           }
@@ -676,6 +894,31 @@
   async function invokeTauri(cmd, args = {}) {
     if (window.__TAURI_INTERNALS__?.invoke) return window.__TAURI_INTERNALS__.invoke(cmd, args);
     return null;
+  }
+  async function pickDirectory() {
+    if (!window.__TAURI_INTERNALS__?.invoke) return undefined; // 非 Tauri 环境：回退手动输入
+    try {
+      return await invokeTauri("plugin:dialog|open", {
+        options: { directory: true, multiple: false, title: "选择工作目录" },
+      });
+    } catch (_) {
+      return undefined;
+    }
+  }
+  async function addWorkspace(dir) {
+    dir = String(dir || "").trim();
+    if (!dir) return;
+    if (!state.workspaces.includes(dir)) state.workspaces.push(dir);
+    el.modalMask.hidden = true;
+    state.directory = dir;
+    state.activeSession = "";
+    state.dirCache.clear();
+    if (!el.inspector.hidden && state.inspectorView === "files") loadFileTree();
+    persist({ directory: dir, activeSession: "" });
+    renderWorkspaces();
+    connectSSE();
+    await loadSessions();
+    newSession();
   }
   async function notifyDesktop(title, body) {
     // 窗口在前台时用户已经能看到，不重复弹系统通知
@@ -757,13 +1000,17 @@
     $("btn-official").onclick = switchToOfficial;
     $("btn-rail-official").onclick = switchToOfficial;
     $("btn-diff").onclick = () => {
-      el.inspector.hidden = !el.inspector.hidden;
-      el.diffBtn.classList.toggle("on", !el.inspector.hidden);
-      if (!el.inspector.hidden) loadDiff();
+      if (!el.inspector.hidden && state.inspectorView === "diff") closeInspector();
+      else openInspector("diff");
     };
-    $("btn-close-inspector").onclick = () => {
-      el.inspector.hidden = true; el.diffBtn.classList.remove("on");
+    $("btn-files").onclick = () => {
+      if (!el.inspector.hidden && state.inspectorView === "files") closeInspector();
+      else openInspector("files");
     };
+    document.querySelectorAll(".inspector-tab").forEach((b) => {
+      b.onclick = () => openInspector(b.dataset.view);
+    });
+    $("btn-close-inspector").onclick = closeInspector;
     $("btn-search").onclick = () => {
       el.searchWrap.hidden = !el.searchWrap.hidden;
       if (!el.searchWrap.hidden) el.search.focus();
@@ -775,6 +1022,8 @@
     el.search.addEventListener("input", renderSessions);
     el.workspace.addEventListener("change", async () => {
       state.directory = el.workspace.value;
+      state.dirCache.clear();
+      if (!el.inspector.hidden && state.inspectorView === "files") loadFileTree();
       persist({ directory: state.directory, activeSession: "" });
       state.activeSession = "";
       renderWorkspaces();
@@ -782,19 +1031,18 @@
       await loadSessions();
       newSession();
     });
-    $("btn-add-workspace").onclick = () => {
-      el.modalMask.hidden = false; el.dirInput.value = state.directory; el.dirInput.focus();
+    $("btn-add-workspace").onclick = async () => {
+      const picked = await pickDirectory();
+      if (picked === undefined) {
+        // 系统选择器不可用（或纯浏览器调试）：回退手动输入
+        el.modalMask.hidden = false; el.dirInput.value = state.directory; el.dirInput.focus();
+        return;
+      }
+      if (picked) await addWorkspace(picked);
     };
     $("btn-modal-cancel").onclick = () => { el.modalMask.hidden = true; };
     $("btn-modal-ok").onclick = async () => {
-      const dir = el.dirInput.value.trim();
-      if (!dir) return;
-      if (!state.workspaces.includes(dir)) state.workspaces.push(dir);
-      el.modalMask.hidden = true;
-      state.directory = dir;
-      persist({ directory: dir, activeSession: "" });
-      state.activeSession = "";
-      renderWorkspaces(); connectSSE(); await loadSessions(); newSession();
+      await addWorkspace(el.dirInput.value);
     };
     el.dirInput.addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-modal-ok").click(); });
     el.threadScroll.addEventListener("scroll", () => {
@@ -826,4 +1074,10 @@
   setTheme(state.theme);
   bind();
   loadBootstrap();
+  invokeTauri("get_status").then((st) => {
+    if (st?.version) {
+      const v = $("app-version");
+      if (v) v.textContent = "v" + st.version;
+    }
+  }).catch(() => {});
 })();
