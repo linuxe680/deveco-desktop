@@ -47,7 +47,7 @@
         <span class="badge" id="badge-platform">—</span>
         <span class="badge" id="badge-port">—</span>
         <span class="badge" id="badge-status">检测中</span>
-        <span class="badge" id="badge-version">v0.2.0</span>
+        <span class="badge" id="badge-version">v—</span>
       </div>
 
       <div class="panel" id="panel-error" hidden>
@@ -145,7 +145,7 @@
         port = status.port || port;
         $("badge-platform").textContent = status.platform || "—";
         $("badge-port").textContent = "端口 " + port;
-        $("badge-version").textContent = "v" + (status.version || "0.2.0");
+        $("badge-version").textContent = "v" + (status.version || "—");
         const b = $("badge-status");
         const ok = !!status.backend?.ok;
         b.textContent = ok ? (status.backend.owned ? "服务已启动" : "已复用现有服务") : "服务不可用";

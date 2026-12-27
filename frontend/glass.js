@@ -101,6 +101,7 @@
     questions: [],
     diffs: [],
     inspectorView: "diff",
+    diffMode: localStorage.getItem(LS + ":diffMode") === "split" ? "split" : "unified",
     fileTree: [],
     dirCache: new Map(),
     expandedDirs: new Set(),
@@ -280,11 +281,19 @@
   // part 渲染缓存：SSE 推送时同一 part 对象引用不变就复用 HTML，
   // 避免流式输出时每次都重新解析整段 markdown。
   const partHtmlCache = new Map();
+  const PART_CACHE_MAX = 400;
   function cachedPartHtml(part) {
     if (!part || !part.id) return partHtml(part);
     const hit = partHtmlCache.get(part.id);
     if (hit && hit.part === part) return hit.html;
     const html = partHtml(part);
+    // 长会话流式更新时 part 对象会不断被新对象替换，限制缓存上限避免内存持续增长
+    if (partHtmlCache.size >= PART_CACHE_MAX) {
+      for (const key of partHtmlCache.keys()) {
+        partHtmlCache.delete(key);
+        if (partHtmlCache.size <= PART_CACHE_MAX * 0.75) break;
+      }
+    }
     partHtmlCache.set(part.id, { part, html });
     return html;
   }
@@ -312,7 +321,11 @@
         <span class="t-state ${esc(status)}">${status === "completed" ? "✓" : status === "error" ? "✕" : status === "running" ? "◌" : "…"}</span>
       </summary><div class="t-detail">${input ? "INPUT\n" + esc(short(input, 3000)) : ""}${output ? "\n\nOUTPUT\n" + esc(short(output, 6000)) : ""}</div></details>`;
     }
-    if (part.type === "file") return `<details class="part-tool" open><summary><span class="t-icon">FILE</span><span class="t-title">${esc(part.filename || part.mime || "附件")}</span></summary></details>`;
+    if (part.type === "file") {
+      const name = part.filename || part.mime || "附件";
+      return `<details class="part-tool" open><summary><span class="t-icon">FILE</span><span class="t-title">${esc(name)}</span></summary>
+        <div class="t-detail"><button class="part-file-preview" data-file-path="${esc(part.filename || "")}">预览文件内容</button></div></details>`;
+    }
     if (part.type === "step-finish") {
       const tok = part.tokens?.total;
       return tok ? `<div class="msg-meta" style="margin-top:6px">${tok} tokens · $${Number(part.cost || 0).toFixed(4)}</div>` : "";
@@ -320,9 +333,14 @@
     return "";
   }
 
+  // 审批/提问属于具体会话：只展示当前会话的待处理项，避免跨会话串台与误回复
+  const forActiveSession = (item) => state.activeSession
+    ? (!item?.sessionID || item.sessionID === state.activeSession)
+    : !item?.sessionID;
+
   function renderApprovals() {
     let html = "";
-    for (const p of state.permissions) {
+    for (const p of state.permissions.filter(forActiveSession)) {
       const pattern = (p.patterns || []).join(", ") || p.permission || "工具调用";
       html += `<div class="approval" data-perm="${esc(p.id)}">
         <div class="approval-head">需要授权：${esc(p.permission || "执行操作")}</div>
@@ -334,7 +352,7 @@
         </div>
       </div>`;
     }
-    for (const q of state.questions) {
+    for (const q of state.questions.filter(forActiveSession)) {
       const first = (q.questions || [])[0] || {};
       const opts = first.options || [];
       html += `<div class="approval" data-question="${esc(q.id)}">
@@ -428,7 +446,9 @@
     const infos = [...state.messages.values()].filter((m) => !sid || m.sessionID === sid)
       .sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
 
-    if (!infos.length && !state.permissions.length && !state.questions.length) {
+    const pendingPerms = state.permissions.filter(forActiveSession);
+    const pendingQuestions = state.questions.filter(forActiveSession);
+    if (!infos.length && !pendingPerms.length && !pendingQuestions.length) {
       if (el.thread.dataset.mode !== "hero") {
         el.thread.dataset.mode = "hero";
         el.thread.innerHTML = emptyHero();
@@ -743,7 +763,7 @@
       ]);
       const merge = (existing, incoming) => {
         const map = new Map();
-        for (const item of existing) if (item && item.id) map.set(item.id, item);
+        for (const item of existing) if (item?.id && forActiveSession(item)) map.set(item.id, item);
         for (const item of incoming || []) {
           if (!item || !item.id) continue;
           if (sid && item.sessionID && item.sessionID !== sid) continue;
@@ -781,19 +801,72 @@
     renderInspector();
   }
 
+  function parsePatch(patch) {
+    const rows = [];
+    let oldNo = 0, newNo = 0;
+    for (const line of String(patch || "").split("\n")) {
+      const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (hunk) {
+        oldNo = Number(hunk[1]); newNo = Number(hunk[3]);
+        rows.push({ kind: "hunk", text: line });
+        continue;
+      }
+      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git") || line.startsWith("index ")) continue;
+      if (line.startsWith("\\")) continue; // "\ No newline at end of file"
+      if (line.startsWith("+")) rows.push({ kind: "add", old: "", new: newNo++, text: line.slice(1) });
+      else if (line.startsWith("-")) rows.push({ kind: "del", old: oldNo++, new: "", text: line.slice(1) });
+      else rows.push({ kind: "ctx", old: oldNo++, new: newNo++, text: line.startsWith(" ") ? line.slice(1) : line });
+    }
+    return rows;
+  }
+
+  function splitPatchRows(rows) {
+    const pairs = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.kind === "del") {
+        const next = rows[i + 1];
+        if (next && next.kind === "add") { pairs.push({ left: r, right: next }); i++; }
+        else pairs.push({ left: r, right: null });
+      } else if (r.kind === "add") {
+        pairs.push({ left: null, right: r });
+      } else {
+        pairs.push({ left: r, right: r.kind === "hunk" ? null : r });
+      }
+    }
+    return pairs;
+  }
+
+  const diffSign = (kind) => kind === "add" ? "+" : kind === "del" ? "−" : " ";
+
   function diffHtml(patch) {
-    const text = String(patch || "");
-    if (!text) return `<div class="empty-side">（无补丁内容）</div>`;
-    return text.split("\n").map((line) => {
-      let cls = "";
-      if (line.startsWith("+") && !line.startsWith("+++")) cls = " add";
-      else if (line.startsWith("-") && !line.startsWith("---")) cls = " del";
-      else if (line.startsWith("@@")) cls = " hunk";
-      return `<div class="diff-line${cls}">${esc(line) || " "}</div>`;
-    }).join("");
+    const rows = parsePatch(patch);
+    if (!rows.length) return `<div class="empty-side">（无补丁内容）</div>`;
+    if (state.diffMode === "split") {
+      const cell = (r, side) => r
+        ? `<div class="diff-cell ${r.kind}"><span class="diff-no">${r[side]}</span><span class="diff-sign">${diffSign(r.kind)}</span><span class="diff-code">${esc(r.text) || " "}</span></div>`
+        : `<div class="diff-cell empty"></div>`;
+      return `<div class="diff-split">` + splitPatchRows(rows).map((p) =>
+        p.left?.kind === "hunk"
+          ? `<div class="diff-hunk">${esc(p.left.text)}</div>`
+          : `<div class="diff-row">${cell(p.left, "old")}${cell(p.right, "new")}</div>`
+      ).join("") + `</div>`;
+    }
+    return `<div class="diff-unified">` + rows.map((r) =>
+      r.kind === "hunk"
+        ? `<div class="diff-hunk">${esc(r.text)}</div>`
+        : `<div class="diff-line ${r.kind}"><span class="diff-no">${r.old}</span><span class="diff-no">${r.new}</span><span class="diff-sign">${diffSign(r.kind)}</span><span class="diff-code">${esc(r.text) || " "}</span></div>`
+    ).join("") + `</div>`;
   }
 
   function renderInspector() {
+    const modeBtn = $("btn-diff-mode");
+    if (modeBtn) {
+      modeBtn.hidden = el.inspector.hidden || state.inspectorView !== "diff";
+      modeBtn.textContent = state.diffMode === "split" ? "统一" : "并排";
+      modeBtn.title = state.diffMode === "split" ? "切换为统一视图" : "切换为并排对比";
+    }
+    $("inspector").classList.toggle("split-mode", !el.inspector.hidden && state.inspectorView === "diff" && state.diffMode === "split");
     if (el.inspector.hidden || state.inspectorView !== "diff") return;
     if (!state.diffs.length) {
       el.inspectorBody.innerHTML = `<div class="empty-side">当前会话暂无文件变更</div>`;
@@ -855,7 +928,7 @@
       const isDir = item.type === "directory";
       const expanded = isDir && state.expandedDirs.has(item.path);
       const pad = 8 + depth * 14;
-      const row = `<div class="tree-row${item.ignored ? " ignored" : ""}" style="padding-left:${pad}px" data-path="${esc(item.path)}" data-type="${isDir ? "dir" : "file"}"><span class="tree-icon">${isDir ? (expanded ? "▾" : "▸") : "·"}</span><span class="tree-name" title="${esc(item.absolute || item.path)}">${esc(item.name)}</span></div>`;
+      const row = `<div class="tree-row${item.ignored ? " ignored" : ""}" style="padding-left:${pad}px" data-path="${esc(item.path)}" data-type="${isDir ? "dir" : "file"}"><span class="tree-icon">${isDir ? (expanded ? "▾" : "▸") : "·"}</span><span class="tree-name" title="${esc(item.absolute || item.path)}">${esc(item.name)}</span>${isDir ? "" : `<button class="tree-preview" data-preview="${esc(item.path)}" title="预览文件内容">👁</button>`}</div>`;
       if (!isDir || !expanded) return row;
       return row + (state.dirCache.get(item.path) || []).map((c) => nodeHtml(c, depth + 1)).join("");
     };
@@ -869,7 +942,28 @@
         }
       };
     });
+    body.querySelectorAll(".tree-preview").forEach((btn) => {
+      btn.onclick = (e) => { e.stopPropagation(); showFilePreview(btn.dataset.preview); };
+    });
   }
+
+  async function showFilePreview(path) {
+    if (!path) return;
+    const mask = $("file-preview-mask");
+    const title = $("file-preview-title");
+    const content = $("file-preview-content");
+    mask.hidden = false;
+    title.textContent = path;
+    content.textContent = "加载中…";
+    try {
+      const res = await get("/file/content?path=" + encodeURIComponent(path));
+      if (res?.type === "text") content.textContent = res.content || "（空文件）";
+      else content.textContent = "该文件不是文本格式，无法预览内容";
+    } catch (e) {
+      content.textContent = "读取失败：" + e.message;
+    }
+  }
+  function closeFilePreview() { $("file-preview-mask").hidden = true; }
 
   function openInspector(view) {
     state.inspectorView = view;
@@ -884,6 +978,7 @@
 
   function closeInspector() {
     el.inspector.hidden = true;
+    $("inspector").classList.remove("split-mode");
     el.diffBtn.classList.remove("on");
     el.filesBtn.classList.remove("on");
   }
@@ -1019,7 +1114,8 @@
     if (["busy", "retry"].includes(state.status.get(state.activeSession)?.type)) {
       try { await post(`/session/${encodeURIComponent(state.activeSession)}/abort`); } catch (e) { toast(e.message); }
       return;
-    }    if (!state.directory) { toast("请先选择工作目录"); return; }
+    }
+    if (!state.directory) { toast("请先选择工作目录"); return; }
     el.prompt.value = ""; autoGrow();
     try {
       let sid = state.activeSession;
@@ -1149,6 +1245,7 @@
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
     });
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !$("file-preview-mask").hidden) { closeFilePreview(); return; }
       if (document.body.classList.contains("settings-open")) return;
       const map = readKeymap();
       if (matchKbd(e, map.newSession)) { e.preventDefault(); newSession(); }
@@ -1178,6 +1275,11 @@
       b.onclick = () => openInspector(b.dataset.view);
     });
     $("btn-close-inspector").onclick = closeInspector;
+    $("btn-diff-mode").onclick = () => {
+      state.diffMode = state.diffMode === "split" ? "unified" : "split";
+      try { localStorage.setItem(LS + ":diffMode", state.diffMode); } catch (_) {}
+      renderInspector();
+    };
     $("btn-search").onclick = () => {
       el.searchWrap.hidden = !el.searchWrap.hidden;
       if (!el.searchWrap.hidden) el.search.focus();
@@ -1212,6 +1314,17 @@
       await addWorkspace(el.dirInput.value);
     };
     el.dirInput.addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-modal-ok").click(); });
+    $("btn-preview-close").onclick = closeFilePreview;
+    $("file-preview-mask").onclick = (e) => { if (e.target.id === "file-preview-mask") closeFilePreview(); };
+    $("btn-preview-insert").onclick = () => {
+      const p = $("file-preview-title").textContent;
+      if (p) el.prompt.value = (el.prompt.value ? el.prompt.value + " " : "") + "@" + p;
+      autoGrow(); closeFilePreview(); el.prompt.focus();
+    };
+    el.thread.addEventListener("click", (e) => {
+      const btn = e.target.closest(".part-file-preview");
+      if (btn) showFilePreview(btn.dataset.filePath);
+    });
     el.threadScroll.addEventListener("scroll", () => {
       state.autoScroll = el.threadScroll.scrollHeight - el.threadScroll.scrollTop - el.threadScroll.clientHeight < 140;
     });

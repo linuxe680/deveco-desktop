@@ -116,7 +116,10 @@
           <button class="inspector-tab active" id="tab-diff" data-view="diff">变更</button>
           <button class="inspector-tab" id="tab-files" data-view="files">文件</button>
         </div>
-        <button class="icon-btn small" id="btn-close-inspector">×</button>
+        <div class="inspector-tools">
+          <button class="chip-btn small" id="btn-diff-mode" title="切换统一 / 并排对比">并排</button>
+          <button class="icon-btn small" id="btn-close-inspector">×</button>
+        </div>
       </div>
       <div class="inspector-body" id="inspector-body"></div>
       <div class="inspector-body" id="file-tree-body" hidden></div>
@@ -131,6 +134,18 @@
       <div class="modal-actions">
         <button class="ghost-btn" id="btn-modal-cancel">取消</button>
         <button class="primary-btn" id="btn-modal-ok">打开</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 文件内容预览弹层 -->
+  <div class="modal-mask" id="file-preview-mask" hidden>
+    <div class="modal glass file-preview-modal">
+      <div class="modal-title" id="file-preview-title">文件内容</div>
+      <pre class="file-preview-content" id="file-preview-content">加载中…</pre>
+      <div class="modal-actions">
+        <button class="ghost-btn" id="btn-preview-close">关闭</button>
+        <button class="primary-btn" id="btn-preview-insert">插入到输入框</button>
       </div>
     </div>
   </div>
@@ -154,7 +169,7 @@
             <button class="settings-tab-btn" data-tab="providers"><span class="tab-icon">◈</span>提供商</button>
             <button class="settings-tab-btn" data-tab="models"><span class="tab-icon">✧</span>模型</button>
           </div>
-          <div class="settings-nav-footer"><span>DevEco Code</span><span id="app-version">v0.2.0</span></div>
+          <div class="settings-nav-footer"><span>DevEco Code</span><span id="app-version">v—</span></div>
         </aside>
         <div class="settings-main">
           <header class="settings-topbar">
