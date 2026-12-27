@@ -13,3 +13,6 @@ src-tauri/gen/
 # 临时与日志
 *.log
 *.tmp
+
+__pycache__/
+*.pyc
