@@ -370,7 +370,10 @@
     if (searchBtn) searchBtn.hidden = !prefs.showSearch;
     if (!prefs.showSearch) {
       el.searchWrap.hidden = true;
-      if (el.search) el.search.value = "";
+      if (el.search && el.search.value) {
+        el.search.value = "";
+        renderSessions();
+      }
     }
     if (el.health) el.health.hidden = !prefs.showStatus;
     renderAgents();
