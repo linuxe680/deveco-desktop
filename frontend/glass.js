@@ -738,6 +738,8 @@
       }
     }
     renderWorkspaces();
+    // 尽早建立 SSE：目录就绪后用户可能立刻发消息，不能等会话/配置全部加载完才连事件流
+    connectSSE();
     await loadSessions();
     const visible = state.sessions.filter((s) => !isMemorySubagentSession(s));
     if (saved.activeSession && visible.some((s) => s.id === saved.activeSession)) {
@@ -747,7 +749,6 @@
     } else {
       renderThread();
     }
-    connectSSE();
   }
 
   async function loadSessions(more = false) {
@@ -1235,6 +1236,8 @@
     }
     // 目录检查必须在清空输入框之前，否则用户内容会白白丢失
     if (!state.directory) { toast("请先选择工作目录"); return; }
+    // SSE 未就绪时先补连，避免消息已发出但前端收不到流式回复
+    if (!state.sse || state.sse.readyState !== 1) connectSSE();
     el.prompt.value = ""; autoGrow();
     let createdSid = "";
     try {

@@ -326,6 +326,57 @@ def test_regressions(page):
     p2.close()
 
 
+def test_huawei_auth(page):
+    print("[HUAWEI ID auth]")
+    p = page.context.new_page()
+    p.add_init_script(INIT_JS)
+    install_routes(p)
+    state = {"authed": True}
+    calls = []
+    p.on("request", lambda r: calls.append((r.method, r.url, r.post_data))
+         if ("/auth" in r.url or "/oauth/" in r.url) else None)
+
+    def auth_handler(route):
+        url = route.request.url
+        if "/provider/deveco/oauth/authorize" in url:
+            body = {"url": "", "method": "auto", "instructions": "Opening browser for login..."}
+        elif "/provider/deveco/oauth/cancel" in url:
+            body = True
+        elif url.endswith("/auth/deveco"):
+            state["authed"] = False
+            body = True
+        elif url.endswith("/auth"):
+            body = [{"providerID": "deveco", "type": "oauth"}] if state["authed"] else []
+        else:
+            route.abort()
+            return
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    p.route(re.compile(r"http://127\.0\.0\.1:\d+/(auth|provider/deveco/oauth)"), auth_handler)
+    p.on("dialog", lambda d: d.accept())
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096&openSettings=1")
+    p.wait_for_timeout(300)
+    p.click('[data-tab="providers"]')
+    p.wait_for_timeout(200)
+    check("已登录" in p.inner_text("#settings-content"), "显示华为账号已登录状态")
+    check(p.locator('[data-huawei="logout"]').count() == 1, "显示退出华为账号按钮")
+    p.click('[data-huawei="logout"]')
+    p.wait_for_timeout(200)
+    check(any(m == "DELETE" and "/auth/deveco" in u for m, u, _ in calls),
+          "退出华为账号调用 DELETE /auth/deveco")
+    check(p.locator('[data-huawei="login"]').count() == 1, "退出后显示登录按钮")
+    p.click('[data-huawei="login"]')
+    p.wait_for_timeout(250)
+    check(any(m == "POST" and "/provider/deveco/oauth/authorize" in u and '"method":0' in (d or "")
+              for m, u, d in calls), "华为账号登录调用 OAuth authorize 接口")
+    check(p.locator('[data-huawei="cancel"]').count() == 1, "授权等待中显示取消按钮")
+    p.click('[data-huawei="cancel"]')
+    p.wait_for_timeout(150)
+    check(any(m == "POST" and "/provider/deveco/oauth/cancel" in u for m, u, _ in calls),
+          "取消授权调用 oauth/cancel 接口")
+    p.close()
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -339,6 +390,7 @@ def main():
             test_pagination(page)
             test_memory_pagination(page)
             test_regressions(page)
+            test_huawei_auth(page)
             check(not errors, f"无 JS 运行时异常（实际: {errors}）")
         finally:
             browser.close()

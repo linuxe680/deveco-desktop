@@ -93,7 +93,7 @@ def main() -> None:
     env["DEVECO_CLIENT_SELFTEST"] = "1"
     if args.prompt:
         env["DEVECO_CLIENT_SELFTEST_PROMPT"] = args.prompt
-    timeout = 35 + (50 if args.prompt else 0)
+    timeout = 35 + (90 if args.prompt else 0)
     print(f"启动真实客户端: {client}")
     started = time.time()
     try:

@@ -541,8 +541,9 @@ fn selftest_js(prompt: Option<&str>) -> String {
       // 冷启动时 /project 与 bootstrap 可能尚未完成，必须等工作目录就绪再发送
       var dirDeadline=Date.now()+15000;
       while(Date.now()<dirDeadline){
-        var crumb=document.getElementById("crumb-dir");
-        if(crumb&&crumb.textContent.trim()&&crumb.textContent.trim()!=="未选择工作目录")break;
+        var crumb=document.getElementById("crumb-dir"),health=document.getElementById("health");
+        if(crumb&&crumb.textContent.trim()&&crumb.textContent.trim()!=="未选择工作目录"
+          &&health&&health.classList.contains("ok"))break;
         await new Promise(function(r){setTimeout(r,200);});
       }
       report.directory=(document.getElementById("crumb-dir")||{}).textContent||"";
@@ -558,7 +559,7 @@ fn selftest_js(prompt: Option<&str>) -> String {
         input.dispatchEvent(new Event("input",{bubbles:true}));
         send.click();
         report.dialog.sent=true;
-        var deadline=Date.now()+45000;
+        var deadline=Date.now()+75000;
         while(Date.now()<deadline){
           await new Promise(function(r){setTimeout(r,400);});
           var users=document.querySelectorAll(".msg.user .bubble");
@@ -590,6 +591,24 @@ fn selftest_js(prompt: Option<&str>) -> String {
         if(!report.dialog.replyText){
           report.dialog.timeout=true;
           report.dialog.toast=(document.getElementById("glass-toast")||{}).textContent||"";
+          report.dialog.inputValue=(document.getElementById("prompt")||{}).value||"";
+          report.dialog.domUsers=document.querySelectorAll(".msg.user .bubble").length;
+          report.dialog.domBots=document.querySelectorAll(".msg.assistant .bubble").length;
+          report.dialog.sseResources=performance.getEntriesByType("resource")
+            .filter(function(r){return r.name.indexOf("/event")>=0;})
+            .map(function(r){return {url:r.name,duration:Math.round(r.duration),bytes:r.transferSize};});
+          var sid=JSON.parse(localStorage.getItem("deveco-glass-v1:state")||"{}").activeSession||"";
+          report.dialog.sessionID=sid;
+          try{
+            var sr=await fetch("http://127.0.0.1:"+st.port+"/session/status");
+            var smap=await sr.json();
+            report.dialog.sessionStatus=smap&&smap[sid]?smap[sid]:null;
+          }catch(e){}
+          // 即使上游模型超时，也要在客户端关闭自启后端前删除独立测试会话
+          if(sid&&sid!==prevSid){
+            await fetch("http://127.0.0.1:"+st.port+"/session/"+encodeURIComponent(sid),{method:"DELETE"}).catch(function(){});
+            report.dialog.cleaned=true;
+          }
         }
       }else{report.dialog.error="missing prompt or send button";}
     }

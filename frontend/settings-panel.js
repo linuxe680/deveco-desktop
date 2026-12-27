@@ -106,6 +106,81 @@
   function saveHidden() { localStorage.setItem(HIDDEN, JSON.stringify([...hiddenModels])); }
   function notifyConfigChanged() { window.dispatchEvent(new CustomEvent("deveco-config-changed")); }
 
+  // 华为账号（HUAWEI ID）OAuth 登录状态：后端通过 /provider/deveco/oauth/authorize 拉起浏览器
+  const huaweiAuthState = { busy: false, timer: null, deadline: 0, message: "" };
+  const huaweiLoggedIn = () => (backend.auths || []).some((a) => a?.providerID === "deveco" && a?.type === "oauth");
+  function stopHuaweiPolling() {
+    if (huaweiAuthState.timer) { clearInterval(huaweiAuthState.timer); huaweiAuthState.timer = null; }
+    huaweiAuthState.busy = false;
+  }
+  function renderIfProviders() { if (isOpen() && currentTab === "providers") render(); }
+  async function startHuaweiLogin() {
+    if (huaweiAuthState.busy) return;
+    stopHuaweiPolling();
+    huaweiAuthState.busy = true;
+    huaweiAuthState.message = "正在拉起浏览器，请在华为账号页面完成授权…";
+    renderIfProviders();
+    try {
+      const res = await api("/provider/deveco/oauth/authorize", "POST", { method: 0, inputs: {} });
+      if (res?.method === "code" && res?.url) {
+        // 兼容需要手动输入授权码的服务端实现
+        const code = prompt("请打开以下链接完成华为账号授权，并粘贴授权码：\n" + res.url);
+        if (!code) {
+          await api("/provider/deveco/oauth/cancel", "POST", {});
+          stopHuaweiPolling();
+          huaweiAuthState.message = "已取消授权";
+          renderIfProviders();
+          return;
+        }
+        await api("/provider/deveco/oauth/callback", "POST", { method: 0, code });
+      } else {
+        huaweiAuthState.message = res?.instructions || "正在等待浏览器完成华为账号授权…";
+      }
+      huaweiAuthState.deadline = Date.now() + 120000;
+      huaweiAuthState.timer = setInterval(async () => {
+        try {
+          const auths = await api("/auth");
+          if ((auths || []).some((a) => a?.providerID === "deveco" && a?.type === "oauth")) {
+            stopHuaweiPolling();
+            huaweiAuthState.message = "华为账号已登录";
+            toast("已登录华为账号");
+            await refreshBackend();
+            notifyConfigChanged();
+            renderIfProviders();
+            return;
+          }
+        } catch (_) {}
+        if (Date.now() > huaweiAuthState.deadline) {
+          stopHuaweiPolling();
+          huaweiAuthState.message = "授权超时，可重新点击「使用 HUAWEI ID 登录」";
+          renderIfProviders();
+        }
+      }, 1500);
+      renderIfProviders();
+    } catch (e) {
+      stopHuaweiPolling();
+      huaweiAuthState.message = "发起登录失败：" + e.message;
+      renderIfProviders();
+    }
+  }
+  async function cancelHuaweiLogin() {
+    try { await api("/provider/deveco/oauth/cancel", "POST", {}); } catch (_) {}
+    stopHuaweiPolling();
+    huaweiAuthState.message = "已取消授权";
+    renderIfProviders();
+  }
+  async function logoutHuawei() {
+    if (!confirm("退出华为账号？将移除本地 HUAWEI ID 登录凭据。")) return;
+    try {
+      await api("/auth/deveco", "DELETE");
+      huaweiAuthState.message = "已退出华为账号";
+      toast("已退出华为账号");
+      notifyConfigChanged();
+      await refreshBackend();
+      renderIfProviders();
+    } catch (e) { toast("退出失败：" + e.message); }
+  }
+
   async function api(path, method = "GET", body) {
     const r = await fetch(BASE + path, {
       method,
@@ -324,6 +399,21 @@
     if (p.source === "custom") return "自定义";
     return "其他";
   }
+  function renderHuaweiAuth() {
+    const authed = huaweiLoggedIn();
+    const busy = huaweiAuthState.busy;
+    return section("华为账号", `
+      ${row("HUAWEI ID", "使用华为账号登录 DevEco Code，同步官方服务与模型额度",
+        `<span class="sv2-tag ${authed ? "ok" : ""}">${busy ? "等待授权…" : authed ? "已登录" : "未登录"}</span>`)}
+      <div class="sv2-form-actions" style="padding:6px 0 4px">
+        ${authed
+          ? `<button type="button" class="sv2-btn sm danger" data-huawei="logout" ${busy ? "disabled" : ""}>退出华为账号</button>`
+          : `<button type="button" class="sv2-btn sm primary" data-huawei="login" ${busy ? "disabled" : ""}>使用 HUAWEI ID 登录</button>`}
+        ${busy ? `<button type="button" class="sv2-btn sm" data-huawei="cancel">取消</button>` : ""}
+      </div>
+      ${huaweiAuthState.message ? `<p class="sv2-hint">${esc(huaweiAuthState.message)}</p>` : ""}
+    `);
+  }
   function renderProviders() {
     const authMap = new Map((backend.auths || []).map((a) => [a.providerID, a]));
     const connected = backend.providers || [];
@@ -334,6 +424,7 @@
     return `
       <div class="settings-v2-tab-header"><h2 class="settings-v2-tab-title">提供商</h2></div>
       <div class="settings-v2-tab-body">
+        ${renderHuaweiAuth()}
         ${section("已连接的提供商", connected.length ? connected.map((p) => {
           const a = authMap.get(p.id);
           const n = Object.keys(p.models || {}).length;
@@ -527,6 +618,13 @@
   }
 
   function bindProviders() {
+    contentQuery("[data-huawei]").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.huawei === "login") startHuaweiLogin();
+        else if (b.dataset.huawei === "logout") logoutHuawei();
+        else if (b.dataset.huawei === "cancel") cancelHuaweiLogin();
+      };
+    });
     const idSel = $("sv2-auth-id");
     const customRow = $("sv2-custom-id-row");
     const baseRow = $("sv2-baseurl-row");
