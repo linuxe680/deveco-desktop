@@ -182,17 +182,30 @@ impl BackendManager {
 
         let mut guard = self.inner.lock().unwrap();
         if probe(port) {
-            platform::set_backend_pgid(child.id());
-            guard.child = Some(child);
-            guard.status = BackendStatus {
-                ok: true,
-                owned: true,
-                port,
-                command: command.display,
-                log_path: log.to_string_lossy().into_owned(),
-                error: None,
-                hint: None,
-            };
+            // 子进程若已提前退出，说明端口由外部服务提供：只复用，不把已退出的 PID 当成自己启动的后端
+            if child.try_wait().ok().flatten().is_some() {
+                guard.status = BackendStatus {
+                    ok: true,
+                    owned: false,
+                    port,
+                    command: "复用已运行的 DevEco 服务".into(),
+                    log_path: log.to_string_lossy().into_owned(),
+                    error: None,
+                    hint: None,
+                };
+            } else {
+                platform::set_backend_pgid(child.id());
+                guard.child = Some(child);
+                guard.status = BackendStatus {
+                    ok: true,
+                    owned: true,
+                    port,
+                    command: command.display,
+                    log_path: log.to_string_lossy().into_owned(),
+                    error: None,
+                    hint: None,
+                };
+            }
         } else {
             let detail = early_exit.unwrap_or_else(|| "等待服务就绪超时（45 秒）".into());
             let tail = tail_log(&log, 2000);
@@ -216,13 +229,14 @@ impl BackendManager {
 
     /// 关闭本应用启动的后端；不会误杀用户自己运行的 deveco 服务。
     pub fn shutdown(&self) {
-        platform::clear_backend_pgid();
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(mut child) = guard.child.take() {
                 platform::terminate_process_tree(&mut child);
             }
             guard.status.owned = false;
         }
+        // 先终止进程树，再清空信号处理器里的 pgid，避免退出信号落在两者之间时漏杀
+        platform::clear_backend_pgid();
     }
 }
 

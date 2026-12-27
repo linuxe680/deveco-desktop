@@ -289,7 +289,7 @@
           </div>
         `)}
         ${section("当前工作区", `
-          ${row("项目目录", `<code>${esc(stateDirectory())}</code>`, `<span class="sv2-tag">${esc(String(h.project?.length || 0) || "1")} 个项目</span>`)}
+          ${row("项目目录", `<code>${esc(stateDirectory())}</code>`, `<span class="sv2-tag">${esc(h.version ? "v" + h.version : "已连接")}</span>`)}
         `)}
         <p class="sv2-hint">启动桌面客户端时自动复用或拉起 <code>deveco serve --port ${PORT}</code>，退出时按进程树清理。</p>
       </div>`;

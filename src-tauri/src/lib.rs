@@ -145,9 +145,11 @@ pub fn apply_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        s.ui_mode = mode.to_string();
         // 只有真正改动才落盘
-        s.save();
+        if s.ui_mode != mode {
+            s.ui_mode = mode.to_string();
+            s.save();
+        }
     }
     let ok = state.backend.status().ok;
     let url = app_url(&state, mode, ok);

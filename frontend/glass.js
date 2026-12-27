@@ -243,7 +243,8 @@
     for (const s of list) {
       const g = groupOf(s.time?.updated);
       if (g !== lastGroup) { html += `<div class="group-label">${g}</div>`; lastGroup = g; }
-      const busy = (state.status.get(s.id) || "").type === "busy";
+      const statusType = state.status.get(s.id)?.type;
+      const busy = statusType === "busy" || statusType === "retry";
       html += `<button class="session-item ${s.id === state.activeSession ? "active" : ""}" data-sid="${esc(s.id)}">
         <span class="s-dot ${busy ? "busy" : ""}"></span>
         <span class="s-title">${esc(titleOf(s))}</span>
@@ -291,7 +292,7 @@
         <span class="t-state ${esc(status)}">${status === "completed" ? "✓" : status === "error" ? "✕" : status === "running" ? "◌" : "…"}</span>
       </summary><div class="t-detail">${input ? "INPUT\n" + esc(short(input, 3000)) : ""}${output ? "\n\nOUTPUT\n" + esc(short(output, 6000)) : ""}</div></details>`;
     }
-    if (part.type === "file") return `<div class="part-tool"><summary><span class="t-icon">FILE</span><span class="t-title">${esc(part.filename || part.mime || "附件")}</span></summary></div>`;
+    if (part.type === "file") return `<details class="part-tool" open><summary><span class="t-icon">FILE</span><span class="t-title">${esc(part.filename || part.mime || "附件")}</span></summary></details>`;
     if (part.type === "step-finish") {
       const tok = part.tokens?.total;
       return tok ? `<div class="msg-meta" style="margin-top:6px">${tok} tokens · $${Number(part.cost || 0).toFixed(4)}</div>` : "";
@@ -587,6 +588,26 @@
   }
 
   // ---------- 数据加载 ----------
+  // 配置变更只刷新模型/Agent 下拉，不重建 SSE 与当前会话时间线
+  async function refreshConfig() {
+    try {
+      const [config, providers, agents] = await Promise.all([
+        get("/config"), get("/config/providers"), get("/agent")
+      ]);
+      state.configModel = config?.model || "";
+      state.providers = providers?.providers || [];
+      state.models = [];
+      for (const p of state.providers) {
+        for (const modelID of Object.keys(p.models || {})) {
+          state.models.push({ providerID: p.id, providerName: p.name || p.id, modelID });
+        }
+      }
+      state.agentsRaw = agents || [];
+      renderAgents();
+      renderModelOptions();
+    } catch (e) { console.warn("refreshConfig", e); }
+  }
+
   async function loadBootstrap() {
     const saved = restore();
     try {
@@ -857,12 +878,20 @@
     es.onopen = () => {
       setHealth(true, `DevEco ${state.configModel ? "已连接" : "在线"}`);
       if (connectedOnce) {
-        // 断线重连：补齐断线期间可能错过的消息、变更与待处理审批
+        // 断线重连：补齐断线期间可能错过的消息、变更、待处理审批与会话状态
         if (state.activeSession) {
           loadMessages(state.activeSession);
           loadDiff();
         }
         loadPending();
+        get("/session/status").then((map) => {
+          if (!map || typeof map !== "object") return;
+          state.status.clear();
+          for (const [id, st] of Object.entries(map)) {
+            state.status.set(id, st || { type: "idle" });
+          }
+          renderSessions(); updateSendButton(); queueRender();
+        }).catch(() => {});
       }
       connectedOnce = true;
     };
@@ -1167,7 +1196,7 @@
       state.autoScroll = el.threadScroll.scrollHeight - el.threadScroll.scrollTop - el.threadScroll.clientHeight < 140;
     });
     window.addEventListener("deveco-mode", (e) => { if (e.detail === "official") switchToOfficial(); });
-    window.addEventListener("deveco-config-changed", () => { loadBootstrap(); });
+    window.addEventListener("deveco-config-changed", refreshConfig);
     window.addEventListener("deveco-diagnostics", () => {
       const q = new URLSearchParams({ port: String(PORT), theme: state.theme });
       location.href = `diagnostics.html?${q}`;

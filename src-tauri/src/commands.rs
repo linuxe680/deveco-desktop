@@ -54,8 +54,10 @@ pub fn open_settings(app: AppHandle) -> Result<(), String> {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        s.ui_mode = "glass".to_string();
-        s.save();
+        if s.ui_mode != "glass" {
+            s.ui_mode = "glass".to_string();
+            s.save();
+        }
     }
     crate::update_menu_checks(&app, "glass");
 

@@ -16,6 +16,13 @@ pub struct WindowGeometry {
     pub maximized: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+/// 记录由环境变量临时覆盖的字段及磁盘原值，保证 save() 不会把环境变量写回配置文件。
+struct EnvOverrides {
+    fields: Vec<&'static str>,
+    disk_json: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default = "default_mode")]
@@ -28,6 +35,8 @@ pub struct Settings {
     pub deveco_bin: Option<String>,
     #[serde(default)]
     pub window: Option<WindowGeometry>,
+    #[serde(skip)]
+    env_overrides: EnvOverrides,
 }
 
 fn default_mode() -> String {
@@ -48,6 +57,7 @@ impl Default for Settings {
             theme: default_theme(),
             deveco_bin: None,
             window: None,
+            env_overrides: EnvOverrides::default(),
         }
     }
 }
@@ -58,10 +68,13 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let mut s = std::fs::read_to_string(Self::file_path())
-            .ok()
-            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
-            .unwrap_or_default();
+        let raw = std::fs::read_to_string(Self::file_path()).ok();
+        let disk_json: serde_json::Value = raw
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let mut s = serde_json::from_value::<Self>(disk_json.clone()).unwrap_or_default();
+        let mut env_fields: Vec<&'static str> = Vec::new();
 
         // 迁移旧版 ui-mode 纯文本文件
         if let Some(old) = legacy_config_dir() {
@@ -81,18 +94,21 @@ impl Settings {
         if let Ok(mode) = std::env::var("DEVECO_UI_MODE") {
             if mode == "glass" || mode == "official" {
                 s.ui_mode = mode;
+                env_fields.push("ui_mode");
             }
         }
         if let Ok(port) = std::env::var("DEVECO_PORT") {
             if let Ok(p) = port.parse::<u16>() {
                 if p > 0 {
                     s.port = p;
+                    env_fields.push("port");
                 }
             }
         }
         if let Ok(bin) = std::env::var("DEVECO_BIN") {
             if !bin.is_empty() {
                 s.deveco_bin = Some(bin);
+                env_fields.push("deveco_bin");
             }
         }
         if s.ui_mode != "glass" && s.ui_mode != "official" {
@@ -101,6 +117,10 @@ impl Settings {
         if s.port == 0 {
             s.port = DEFAULT_PORT;
         }
+        s.env_overrides = EnvOverrides {
+            fields: env_fields,
+            disk_json,
+        };
         s
     }
 
@@ -109,11 +129,26 @@ impl Settings {
     }
 
     /// 先写临时文件再原子替换，避免崩溃/断电时留下半截 JSON 把配置写坏。
+    /// 被环境变量覆盖的字段会还原为磁盘原值，避免临时覆盖污染持久化配置。
     fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let text = serde_json::to_string_pretty(self)
+        let mut value = serde_json::to_value(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if let (Some(obj), Some(disk)) = (
+            value.as_object_mut(),
+            self.env_overrides.disk_json.as_object(),
+        ) {
+            for field in &self.env_overrides.fields {
+                if let Some(original) = disk.get(*field) {
+                    obj.insert((*field).to_string(), original.clone());
+                } else {
+                    obj.remove(*field);
+                }
+            }
+        }
+        let text = serde_json::to_string_pretty(&value)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, &text)?;
@@ -163,6 +198,34 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back.port, 5555);
         assert!(!dir.join("settings.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_overrides_do_not_persist_to_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("deveco-settings-env-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut s = Settings {
+            ui_mode: "official".into(),
+            port: 7777,
+            ..Default::default()
+        };
+        // 模拟 DEVECO_UI_MODE=glass / DEVECO_PORT=5000 的临时覆盖
+        s.ui_mode = "glass".into();
+        s.port = 5000;
+        s.env_overrides = EnvOverrides {
+            fields: vec!["ui_mode", "port"],
+            disk_json: serde_json::json!({ "ui_mode": "official", "port": 7777 }),
+        };
+        s.save_to(&path).unwrap();
+        let disk: Settings =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(disk.ui_mode, "official");
+        assert_eq!(disk.port, 7777);
+        assert_eq!(s.ui_mode, "glass");
+        assert_eq!(s.port, 5000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
