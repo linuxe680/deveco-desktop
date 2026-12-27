@@ -438,28 +438,23 @@ mod signal_guard {
     use std::sync::atomic::{AtomicI32, Ordering};
 
     static BACKEND_PGID: AtomicI32 = AtomicI32::new(0);
+    static TERMINATE_REQUESTED: AtomicI32 = AtomicI32::new(0);
 
     extern "C" fn handle_terminate(_sig: libc::c_int) {
+        // 只做 async-signal-safe 的最小动作：标记退出并向后端进程组发 SIGTERM。
+        // 真正的进程树 / 脱离进程组子代理 / socket 清理交给主线程的 shutdown() 完成，
+        // 避免旧实现直接 _exit 绕过端口兜底清理。
+        TERMINATE_REQUESTED.store(1, Ordering::SeqCst);
         let pgid = BACKEND_PGID.load(Ordering::SeqCst);
         if pgid > 0 {
             unsafe {
                 libc::killpg(pgid, libc::SIGTERM);
-                // 给优雅退出 100ms 后补发 SIGKILL，避免 node/bun 包装进程忽略 SIGTERM 留下孤儿服务
-                let ts = libc::timespec {
-                    tv_sec: 0,
-                    tv_nsec: 100_000_000,
-                };
-                libc::nanosleep(&ts, std::ptr::null_mut());
-                libc::killpg(pgid, libc::SIGKILL);
             }
         }
-        // 信号处理器直接 _exit，跳过 Tauri 的 cleanup_before_exit；
-        // 这里同步清理单实例 socket 文件，避免残留（unlink 是 async-signal-safe）。
-        #[cfg(target_os = "macos")]
-        unsafe {
-            libc::unlink(super::SINGLE_INSTANCE_SOCKET.as_ptr() as *const libc::c_char);
-        }
-        unsafe { libc::_exit(0) };
+    }
+
+    pub fn terminate_requested() -> bool {
+        TERMINATE_REQUESTED.load(Ordering::SeqCst) != 0
     }
 
     pub fn set_pgid(pid: u32) {
@@ -480,6 +475,10 @@ mod signal_guard {
         }
     }
 
+    pub fn take_pgid() -> i32 {
+        BACKEND_PGID.swap(0, Ordering::SeqCst)
+    }
+
     pub fn install() {
         let handler = handle_terminate as *const () as usize;
         unsafe {
@@ -495,6 +494,41 @@ pub fn install_terminate_handler() {
     signal_guard::install();
 }
 
+/// 监听 SIGTERM/SIGINT/SIGHUP，触发 Tauri 优雅退出（走 RunEvent::Exit -> shutdown）。
+/// 若主线程 3 秒内未能退出则强制收割后端进程组并清理单实例 socket。
+#[cfg(unix)]
+pub fn spawn_terminate_watchdog(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        while !signal_guard::terminate_requested() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        app.exit(0);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        unsafe {
+            let pgid = signal_guard::take_pgid();
+            if pgid > 0 {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+            #[cfg(target_os = "macos")]
+            libc::unlink(SINGLE_INSTANCE_SOCKET.as_ptr() as *const libc::c_char);
+            libc::_exit(0);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+pub fn spawn_terminate_watchdog(_app: tauri::AppHandle) {}
+
+/// 清理 macOS 单实例 socket；正常退出时由 shutdown 与插件共同保证不留锁文件。
+#[cfg(target_os = "macos")]
+pub fn cleanup_single_instance_socket() {
+    unsafe {
+        libc::unlink(SINGLE_INSTANCE_SOCKET.as_ptr() as *const libc::c_char);
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn cleanup_single_instance_socket() {}
+
 #[cfg(unix)]
 pub fn set_backend_pgid(pid: u32) {
     signal_guard::set_pgid(pid);
@@ -509,6 +543,48 @@ pub fn kill_backend_pgid() {
     signal_guard::kill_pgid();
 }
 
+/// 兜底清理仍监听指定端口的后端子进程：某些子代理会脱离原进程组，
+/// 仅靠 killpg 可能留下孤儿服务。仅在本应用启动前该端口空闲时调用，
+/// 因此端口上的监听进程必定来自本次启动，不会误杀用户自己运行的 deveco 服务。
+#[cfg(unix)]
+pub fn kill_port_listeners(port: u16) {
+    let spec = format!("-iTCP:{port}");
+    let Ok(out) = Command::new("lsof")
+        .args(["-nP", "-t", &spec, "-sTCP:LISTEN"])
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for pid in text.split_whitespace() {
+        let Ok(pid) = pid.parse::<libc::pid_t>() else {
+            continue;
+        };
+        if pid <= 1 {
+            continue;
+        }
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    if !text.trim().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    for pid in text.split_whitespace() {
+        if let Ok(pid) = pid.parse::<libc::pid_t>() {
+            if pid > 1 {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(not(unix))]
 pub fn install_terminate_handler() {}
 #[cfg(not(unix))]
@@ -517,6 +593,8 @@ pub fn set_backend_pgid(_pid: u32) {}
 pub fn clear_backend_pgid() {}
 #[cfg(not(unix))]
 pub fn kill_backend_pgid() {}
+#[cfg(not(unix))]
+pub fn kill_port_listeners(_port: u16) {}
 
 /// 终止由本应用启动的后端及其整棵子进程树。
 /// Unix 使用进程组 + SIGTERM/SIGKILL；Windows 使用 taskkill /T /F。

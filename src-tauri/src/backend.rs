@@ -49,6 +49,8 @@ struct Inner {
 
 pub struct BackendManager {
     inner: Mutex<Inner>,
+    /// 串行化 ensure / shutdown / restart，避免启动等待期间重启拉起第二个后端进程
+    lifecycle: Mutex<()>,
 }
 
 impl BackendManager {
@@ -61,6 +63,7 @@ impl BackendManager {
                     ..Default::default()
                 },
             }),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -73,9 +76,14 @@ impl BackendManager {
 
     /// 若已有可用后端则复用，否则挑选空闲端口启动新后端并等待就绪。
     pub fn ensure(&self, settings: &Settings) -> BackendStatus {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_locked(settings)
+    }
+
+    fn ensure_locked(&self, settings: &Settings) -> BackendStatus {
         let port = choose_port(settings.port);
         if probe(port) {
-            let mut guard = self.inner.lock().unwrap();
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             guard.status = BackendStatus {
                 ok: true,
                 owned: false,
@@ -92,7 +100,7 @@ impl BackendManager {
         {
             Ok(c) => c,
             Err(e) => {
-                let mut guard = self.inner.lock().unwrap();
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 guard.status = BackendStatus {
                     ok: false,
                     owned: false,
@@ -152,7 +160,7 @@ impl BackendManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let mut guard = self.inner.lock().unwrap();
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 guard.status = BackendStatus {
                     ok: false,
                     owned: false,
@@ -183,7 +191,7 @@ impl BackendManager {
             std::thread::sleep(Duration::from_millis(150));
         }
 
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if probe(port) {
             // 子进程若已提前退出，说明端口由外部服务提供：只复用，不把已退出的 PID 当成自己启动的后端
             if child.try_wait().ok().flatten().is_some() {
@@ -236,15 +244,40 @@ impl BackendManager {
 
     /// 关闭本应用启动的后端；不会误杀用户自己运行的 deveco 服务。
     pub fn shutdown(&self) {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|p| p.into_inner());
+        self.shutdown_locked();
+    }
+
+    fn shutdown_locked(&self) {
+        let port = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .status
+            .port;
+        let mut started_here = false;
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(mut child) = guard.child.take() {
+                started_here = true;
                 platform::terminate_process_tree(&mut child);
             }
             guard.status.owned = false;
         }
-        // 先终止进程树，再对记录的 pgid 补一次强杀兜底，最后清空 pgid
+        // 先终止进程树，再对记录的 pgid 补一次强杀兜底；
+        // 若仍有脱离进程组的子代理占着本应用启动的端口，按端口反查清理。
         platform::kill_backend_pgid();
+        if started_here && probe(port) {
+            platform::kill_port_listeners(port);
+        }
         platform::clear_backend_pgid();
+        platform::cleanup_single_instance_socket();
+    }
+
+    /// 在同一把生命周期锁内完成「关闭 + 重启」，避免与后台首次 ensure 竞态产生双后端。
+    pub fn restart(&self, settings: &Settings) -> BackendStatus {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|p| p.into_inner());
+        self.shutdown_locked();
+        self.ensure_locked(settings)
     }
 }
 

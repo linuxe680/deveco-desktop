@@ -41,7 +41,7 @@ def release_single_instance_lock() -> None:
     try:
         out = subprocess.check_output(["lsof", "-t", str(SOCKET)], text=True)
     except (OSError, subprocess.CalledProcessError):
-        return
+        out = ""
     for pid in out.split():
         try:
             os.kill(int(pid), signal.SIGTERM)
@@ -51,6 +51,17 @@ def release_single_instance_lock() -> None:
         if not SOCKET.exists():
             return
         time.sleep(0.1)
+    # 强杀或崩溃可能留下无主 socket；单实例插件会据此误判已有实例而让自检进程秒退
+    if SOCKET.exists() and not out.strip():
+        SOCKET.unlink()
+        return
+    if SOCKET.exists():
+        try:
+            still = subprocess.check_output(["lsof", "-t", str(SOCKET)], text=True).strip()
+        except (OSError, subprocess.CalledProcessError):
+            still = ""
+        if not still:
+            SOCKET.unlink()
 
 
 def cleanup_session(port: int, sid: str) -> None:

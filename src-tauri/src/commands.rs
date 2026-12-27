@@ -1,5 +1,7 @@
 //! 前端可调用的 Rust 命令：界面切换、后端状态、重启、日志。
 
+use std::sync::atomic::Ordering;
+
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_notification::NotificationExt;
@@ -89,16 +91,17 @@ pub fn get_status(app: AppHandle) -> DesktopStatus {
 }
 
 #[tauri::command]
-pub async fn restart_backend(app: AppHandle) -> DesktopStatus {
+pub async fn restart_backend(app: AppHandle) -> Result<DesktopStatus, String> {
     let state = app.state::<AppState>();
     let settings = state.settings();
     let backend = state.backend.clone();
-    // 启动后端最长要等 45 秒，放到阻塞线程池里，别卡住窗口主线程
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        backend.shutdown();
-        backend.ensure(&settings)
-    })
-    .await;
+    // 启动后端最长要等 45 秒，放到阻塞线程池里，别卡住窗口主线程；
+    // restart 内部持有生命周期锁，避免与启动时的 ensure 竞态拉起双后端。
+    let status = tauri::async_runtime::spawn_blocking(move || backend.restart(&settings))
+        .await
+        .map_err(|e| format!("重启 DevEco 服务失败：{e}"))?;
+    // 无论成功失败都同步实际端口，保证 get_status / 诊断页 / 字体快捷键注入指向同一后端
+    state.active_port.store(status.port, Ordering::Relaxed);
     let snap = snapshot(&app);
 
     if snap.backend.ok {
@@ -112,7 +115,7 @@ pub async fn restart_backend(app: AppHandle) -> DesktopStatus {
             let _ = apply_mode(&app, &snap.ui_mode);
         }
     }
-    snap
+    Ok(snap)
 }
 
 #[tauri::command]

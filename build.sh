@@ -39,8 +39,21 @@ if [[ "$(uname -s)" == "Darwin" && "$NO_INSTALL" -eq 0 && -z "$TARGET" ]]; then
   APP_DST="/Applications/DevEco Code.app"
   if [[ -d "$APP_SRC" ]]; then
     pkill -f "/Applications/DevEco Code.app/Contents/MacOS/deveco-code-desktop" 2>/dev/null || true
-    /usr/bin/trash "$APP_DST" 2>/dev/null || true
-    cp -R "$APP_SRC" "$APP_DST"
+    if [ -d "$APP_DST" ]; then
+      # trash 不可用或失败时直接 cp -R 会把新包嵌套进旧包目录；先备份再原子替换
+      BACKUP="${APP_DST}.bak.$$"
+      mv "$APP_DST" "$BACKUP"
+      if cp -R "$APP_SRC" "$APP_DST"; then
+        if [ -x /usr/bin/trash ]; then /usr/bin/trash "$BACKUP" 2>/dev/null || true; fi
+      else
+        echo "==> 安装失败，正在还原旧版本: $APP_DST" >&2
+        if [ -d "$APP_DST" ]; then mv "$APP_DST" "${APP_DST}.failed.$$"; fi
+        mv "$BACKUP" "$APP_DST"
+        exit 1
+      fi
+    else
+      cp -R "$APP_SRC" "$APP_DST"
+    fi
     # 固定自签证书，保持 TCC 授权 cdhash 稳定，避免每次重编译重弹权限框
     if security find-identity -v -p codesigning 2>/dev/null | grep -q '"DevEco Desktop Local"'; then
       codesign --force --deep --sign "DevEco Desktop Local" "$APP_DST"

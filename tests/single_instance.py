@@ -20,13 +20,21 @@ SOCK = Path("/tmp/com_godlims_deveco_code_desktop_si.sock")
 
 
 def new_app_pids() -> list[str]:
-    out = subprocess.check_output(["pgrep", "-x", "deveco-code-desktop"], text=True).split()
-    return [
-        pid
-        for pid in out
-        if "target/release/bundle/macos/DevEco Code.app"
-        in subprocess.check_output(["lsof", "-p", pid], text=True, stderr=subprocess.DEVNULL)
-    ]
+    try:
+        out = subprocess.check_output(["pgrep", "-x", "deveco-code-desktop"], text=True).split()
+    except subprocess.CalledProcessError as e:
+        if e.returncode == 1:  # pgrep 无匹配进程时返回 1，等价于空列表
+            return []
+        raise
+    result = []
+    for pid in out:
+        try:
+            files = subprocess.check_output(["lsof", "-p", pid], text=True, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        if "target/release/bundle/macos/DevEco Code.app" in files:
+            result.append(pid)
+    return result
 
 
 def serve_pids() -> set[str]:

@@ -118,20 +118,26 @@ fn init_script(
     if(location.hostname!=="127.0.0.1"&&location.hostname!=="localhost")return false;
     return ALLOWED_PORTS.indexOf(Number(location.port||80))>=0;
   }}
+  function settingsPanelOpen(){{
+    return !!document.querySelector('[data-component="settings-v2"],[data-slot="settings-v2-row"],.settings-v2,[role="dialog"][aria-label*="Settings"],[role="dialog"][aria-label*="设置"]');
+  }}
   function openOfficialSettings(){{
     if(!isBackend()||window.__devecoSettingsRequested)return;
     if(location.search.indexOf("openSettings=1")===-1)return;
     window.__devecoSettingsRequested=true;
     try{{ history.replaceState(null,"",location.pathname); }}catch(e){{}}
-    var tries=0;
+    var tries=0,ticks=0;
     var t=setInterval(function(){{
+      if(++ticks>=10){{clearInterval(t);return;}}
+      if(settingsPanelOpen()){{clearInterval(t);return;}}
       if(!document.body)return;
       var ev=new KeyboardEvent("keydown",{{key:",",code:"Comma",bubbles:true,cancelable:true}});
       Object.defineProperty(ev,"ctrlKey",{{value:!!MOD_KEY.ctrlKey}});
       Object.defineProperty(ev,"metaKey",{{value:!!MOD_KEY.metaKey}});
       document.dispatchEvent(ev);
-      if(++tries>=3)clearInterval(t);
-    }},500);
+      // 最多补发 2 次；若面板已打开则停止，避免连发快捷键把设置面板 toggle 关掉
+      if(++tries>=2)clearInterval(t);
+    }},600);
   }}
   function fontCss(ui,mono){{
     function clean(s){{return String(s||"").replace(/["';{{}}]/g,"");}}
@@ -213,9 +219,15 @@ fn app_origin_of(state: &AppState) -> String {
     state
         .app_origin
         .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .unwrap_or_else(|| "tauri://localhost".into())
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "windows") {
+                "http://tauri.localhost".into()
+            } else {
+                "tauri://localhost".into()
+            }
+        })
 }
 
 fn app_url(state: &AppState, mode: &str, backend_ok: bool) -> String {
@@ -268,7 +280,8 @@ pub fn apply_mode_with_action(
             s.save();
         }
     }
-    let ok = state.backend.status().ok;
+    // 冷启动瞬间 status 可能尚未回填，但后端已在 active_port 就绪：再探测一次，避免误跳诊断页
+    let ok = state.backend.status().ok || backend::probe(state.active_port());
     let mut url = app_url(&state, mode, ok);
     if mode == "glass" {
         if let Some(action) = action.filter(|a| !a.is_empty()) {
@@ -416,10 +429,9 @@ fn persist_window_state(app: &AppHandle) {
     let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window("main") {
         if let Some(geom) = window_geometry(&window) {
-            if let Ok(mut s) = state.settings.lock() {
-                s.window = Some(geom);
-                s.save();
-            }
+            let mut s = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+            s.window = Some(geom);
+            s.save();
         }
     }
 }
@@ -481,6 +493,12 @@ fn install_panic_hook() {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // 崩溃日志超过 512KB 时轮转，避免反复崩溃把磁盘写满
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 512 * 1024 {
+                let _ = std::fs::rename(&path, path.with_extension("log.1"));
+            }
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -520,6 +538,14 @@ fn selftest_js(prompt: Option<&str>) -> String {
     }catch(e){report.error=String(e);}
     if(PROMPT){
       var start=Date.now();
+      // 冷启动时 /project 与 bootstrap 可能尚未完成，必须等工作目录就绪再发送
+      var dirDeadline=Date.now()+15000;
+      while(Date.now()<dirDeadline){
+        var crumb=document.getElementById("crumb-dir");
+        if(crumb&&crumb.textContent.trim()&&crumb.textContent.trim()!=="未选择工作目录")break;
+        await new Promise(function(r){setTimeout(r,200);});
+      }
+      report.directory=(document.getElementById("crumb-dir")||{}).textContent||"";
       var prevSid=JSON.parse(localStorage.getItem("deveco-glass-v1:state")||"{}").activeSession||"";
       var newBtn=document.getElementById("btn-new");
       if(newBtn)newBtn.click();
@@ -537,7 +563,12 @@ fn selftest_js(prompt: Option<&str>) -> String {
           await new Promise(function(r){setTimeout(r,400);});
           var users=document.querySelectorAll(".msg.user .bubble");
           var bots=document.querySelectorAll(".msg.assistant .bubble");
-          var reply=bots.length?bots[bots.length-1].textContent.trim():"";
+          var reply="";
+          if(bots.length){
+            var clone=bots[bots.length-1].cloneNode(true);
+            clone.querySelectorAll("details").forEach(function(d){d.remove();});
+            reply=clone.textContent.trim();
+          }
           var userText=users.length?users[users.length-1].textContent.trim():"";
           var sid=JSON.parse(localStorage.getItem("deveco-glass-v1:state")||"{}").activeSession||"";
           if(users.length&&userText.indexOf(PROMPT)>=0&&reply&&reply!=="…"&&sid&&sid!==prevSid){
@@ -556,7 +587,10 @@ fn selftest_js(prompt: Option<&str>) -> String {
             break;
           }
         }
-        if(!report.dialog.replyText)report.dialog.timeout=true;
+        if(!report.dialog.replyText){
+          report.dialog.timeout=true;
+          report.dialog.toast=(document.getElementById("glass-toast")||{}).textContent||"";
+        }
       }else{report.dialog.error="missing prompt or send button";}
     }
     try{await window.__TAURI_INTERNALS__.invoke("selftest_report",{report:report});}catch(e){}
@@ -609,6 +643,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             platform::install_terminate_handler();
+            platform::spawn_terminate_watchdog(app.handle().clone());
             let state = AppState::new(settings.clone());
             app.manage(state);
 

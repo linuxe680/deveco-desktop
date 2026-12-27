@@ -92,7 +92,7 @@
   let prefs = { ...defaults, ...readJSON(PREFS, {}) };
   let hiddenModels = new Set(readJSON(HIDDEN, []));
   let currentTab = "general";
-  let backend = { providers: [], auths: [], authMethods: {}, config: {}, health: null };
+  let backend = { providers: [], auths: [], authMethods: {}, config: {}, health: null, desktop: null };
   let toastTimer;
 
   function readJSON(key, fallback) {
@@ -150,7 +150,7 @@
     document.body.classList.add("settings-open");
     render();
     refreshBackend()
-      .then(() => { if (isOpen()) render(); })
+      .then(() => { if (isOpen() && !kbdCapture) render(); })
       .catch(() => {});
   }
   function close() {
@@ -213,7 +213,9 @@
   /* ---------- 通用 ---------- */
   function renderGeneral() {
     const theme = document.documentElement.dataset.theme || "dark";
-    const uiMode = (localStorage.getItem(LS + ":uiMode") || "glass");
+    // 界面模式由 get_status 的 ui_mode 决定；localStorage 中不存在 :uiMode 键，
+    // 之前读该键导致设置面板永远高亮「液态玻璃」，即使当前停在官方界面。
+    const uiMode = backend.desktop?.ui_mode || "glass";
     return `
       <div class="settings-v2-tab-header"><h2 class="settings-v2-tab-title">通用</h2></div>
       <div class="settings-v2-tab-body">
@@ -278,7 +280,9 @@
     const ok = h.healthy !== false;
     const win = /Win/i.test(navigator.platform || navigator.userAgent || "");
     const cfg = win ? "%USERPROFILE%\\.config\\opencode\\opencode.json" : "~/.config/opencode/opencode.json";
-    const log = win ? "%USERPROFILE%\\.config\\deveco-code-desktop\\backend.log" : "~/.config/deveco-code-desktop/backend.log";
+    // 与 Rust platform::config_dir() 保持一致：Windows 使用 %APPDATA%\DevEco Code
+    const log = backend.desktop?.backend?.log_path
+      || (win ? "%APPDATA%\\DevEco Code\\backend.log" : "~/.config/deveco-code-desktop/backend.log");
     return `
       <div class="settings-v2-tab-header"><h2 class="settings-v2-tab-title">服务器</h2></div>
       <div class="settings-v2-tab-body">
@@ -394,9 +398,8 @@
       <div class="settings-v2-tab-body">
         <div class="sv2-search"><span>⌕</span><input id="sv2-model-filter" type="search" placeholder="搜索已配置的模型…" autocomplete="off" /></div>
         ${section("默认模型", `
-          ${row("会话默认模型", "仅列出已配置 provider 的真实模型；修改立即写入官方配置",
+          ${row("会话默认模型", "仅列出已配置 provider 的真实模型；修改立即写入官方配置。官方 API 不支持删除 model 字段，如需恢复默认请手动删除配置文件中的 model 项",
             `<select class="sv2-select" id="sv2-default-model" style="max-width:290px">
-              <option value="">跟随官方默认</option>
               ${models.map((m) => `<option value="${esc(m.providerID + "/" + m.id)}" ${current === m.providerID + "/" + m.id ? "selected" : ""}>${esc(m.providerName)} · ${esc(m.name)}</option>`).join("")}
             </select>`)}
         `)}
@@ -438,6 +441,7 @@
           if (!window.__TAURI_INTERNALS__?.invoke) location.href = BASE + "/";
         } else {
           window.__devecoSetTheme?.(document.documentElement.dataset.theme || "dark");
+          if (backend.desktop) backend.desktop.ui_mode = "glass";
           content.querySelectorAll("[data-ui-seg] button").forEach((x) => x.classList.toggle("active", x === b));
         }
       };
@@ -499,7 +503,7 @@
           if (act === "restart") {
             toast("正在重启 DevEco 服务…");
             await invokeTauri("restart_backend");
-            setTimeout(() => refreshBackend().then(render).catch(() => {}), 2500);
+            setTimeout(() => refreshBackend().then(() => { if (isOpen() && !kbdCapture) render(); }).catch(() => {}), 2500);
           } else if (act === "logs") await invokeTauri("open_logs");
           else if (act === "diagnostics") {
             close();
@@ -594,8 +598,9 @@
     const def = $("sv2-default-model");
     if (def) def.onchange = async () => {
       try {
-        await api("/config", "PATCH", { model: def.value || undefined });
-        toast(def.value ? `默认模型已设为 ${def.value}` : "已恢复官方默认模型");
+        if (!def.value) return;
+        await api("/config", "PATCH", { model: def.value });
+        toast(`默认模型已设为 ${def.value}`);
         notifyConfigChanged();
         await refreshBackend();
       } catch (e) { toast("保存失败：" + e.message); }
@@ -620,14 +625,22 @@
   }
 
   async function refreshBackend() {
-    const [providers, auths, authMethods, config, health] = await Promise.all([
+    const [providers, auths, authMethods, config, health, desktop] = await Promise.all([
       api("/config/providers").catch(() => ({ providers: [] })),
       api("/auth").catch(() => []),
       api("/provider/auth").catch(() => ({})),
       api("/config").catch(() => ({})),
       api("/global/health").catch(() => ({})),
+      invokeTauri("get_status").catch(() => null),
     ]);
-    backend = { providers: providers?.providers || [], auths: auths || [], authMethods: authMethods || {}, config: config || {}, health: health || {} };
+    backend = {
+      providers: providers?.providers || [],
+      auths: auths || [],
+      authMethods: authMethods || {},
+      config: config || {},
+      health: health || {},
+      desktop: desktop || backend.desktop,
+    };
   }
 
   function bindRoot() {

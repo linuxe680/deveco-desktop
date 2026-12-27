@@ -178,7 +178,10 @@
       $("btn-retry").onclick = async () => {
         const btn = $("btn-retry");
         btn.disabled = true; btn.textContent = "正在启动…";
-        try { render(await invoke("restart_backend")); } catch (e) { $("err-text").textContent = String(e); }
+        try { render(await invoke("restart_backend")); } catch (e) {
+          $("panel-error").hidden = false;
+          $("err-text").textContent = String(e);
+        }
         btn.disabled = false; btn.textContent = "↻ 重试启动服务";
       };
       $("btn-clear-errors").onclick = () => {

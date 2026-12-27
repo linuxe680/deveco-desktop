@@ -237,6 +237,95 @@ def test_pagination(page):
     p3.close()
 
 
+def test_memory_pagination(page):
+    print("[memory pagination]")
+    p = page.context.new_page()
+    p.add_init_script(INIT_JS)
+
+    def handler(route):
+        url = route.request.url
+        if "/session?limit" in url:
+            n = int(re.search(r"limit=(\d+)", url).group(1))
+            body = [{"id": f"ses-mem-{i}", "title": f"🧠 记忆整合 {i} (@dream subagent)",
+                     "time": {"updated": 9999999999999 - i}} for i in range(min(n, 150))]
+            if n >= 200:
+                body.append({"id": "ses-real", "title": "真实会话", "time": {"updated": 9999999999998}})
+        elif "/global/health" in url:
+            body = {"healthy": True, "version": "0.3.1"}
+        elif "/config/providers" in url or "/config" in url:
+            body = {"model": "demo/m", "providers": []}
+        else:
+            body = []
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    p.route(re.compile(r"http://127\.0\.0\.1:\d+/.*"), handler)
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(350)
+    check(p.locator("#btn-load-more").count() == 1, "记忆子会话占满首屏仍显示加载更多")
+    check("记忆整合" not in p.inner_text("#crumb-title"), "自动恢复会话跳过隐藏的记忆子会话")
+    p.click("#btn-load-more")
+    p.wait_for_timeout(250)
+    check("真实会话" in p.inner_text("#session-list"), "加载更多后可见真实会话")
+    p.close()
+
+
+def test_regressions(page):
+    print("[regressions]")
+    # 1. 未选工作目录时发送不丢失输入
+    p = page.context.new_page()
+    init_no_dir = INIT_JS.replace(
+        'directory: "/tmp/demo", activeSession: "ses-active", workspaces: ["/tmp/demo"]',
+        'directory: "", activeSession: "", workspaces: []'
+    )
+    p.add_init_script(init_no_dir)
+    install_routes(p)
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(300)
+    p.fill("#prompt", "不要丢失的内容")
+    p.click("#btn-send")
+    p.wait_for_timeout(100)
+    check(p.input_value("#prompt") == "不要丢失的内容", "未选工作目录时发送不丢输入")
+
+    # 2. 一次选择超过 5 个附件仍遵守上限
+    paths = []
+    for i in range(7):
+        tf = tempfile.NamedTemporaryFile("w", suffix=f"-{i}.txt", delete=False)
+        tf.write("x")
+        tf.close()
+        paths.append(tf.name)
+    p.set_input_files("#file-input", paths)
+    p.wait_for_timeout(250)
+    check(p.locator(".attachment-chip").count() == 5, "并发读取附件时不超过 5 个上限")
+    for path in paths:
+        Path(path).unlink(missing_ok=True)
+
+    # 3. SSE session.diff 同步更新角标
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"session.diff", properties:{diff:%s}})})'
+               % json.dumps(DIFFS))
+    p.wait_for_timeout(100)
+    check(not p.locator("#diff-count").is_hidden() and p.inner_text("#diff-count") == "1",
+          "SSE session.diff 同步更新变更角标")
+    p.close()
+
+    # 4. 设置面板读取真实 ui_mode 与后端 log_path
+    status_official = json.loads(json.dumps(STATUS))
+    status_official["ui_mode"] = "official"
+    status_official["backend"]["log_path"] = r"C:\Users\godlims\AppData\Roaming\DevEco Code\backend.log"
+    init_official = INIT_JS.replace(json.dumps(STATUS), json.dumps(status_official))
+    p2 = page.context.new_page()
+    p2.add_init_script(init_official)
+    install_routes(p2)
+    p2.goto((FRONTEND / "glass.html").as_uri() + "?port=4096&openSettings=1")
+    p2.wait_for_timeout(300)
+    check("active" in (p2.get_attribute('[data-ui-seg] [data-value="official"]', "class") or ""),
+          "设置面板从 get_status 读取真实界面模式")
+    p2.click('[data-tab="servers"]')
+    p2.wait_for_timeout(150)
+    check(r"AppData\Roaming\DevEco Code\backend.log" in p2.inner_text("#settings-content"),
+          "服务器页显示后端真实日志路径")
+    p2.close()
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -248,6 +337,8 @@ def main():
             test_glass(page)
             test_diagnostics(page)
             test_pagination(page)
+            test_memory_pagination(page)
+            test_regressions(page)
             check(not errors, f"无 JS 运行时异常（实际: {errors}）")
         finally:
             browser.close()

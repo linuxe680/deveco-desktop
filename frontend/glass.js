@@ -116,6 +116,8 @@
     sse: null,
     renderQueued: false,
     autoScroll: true,
+    messagesLoadSeq: 0,
+    diffLoadSeq: 0,
     theme: localStorage.getItem(LS + ":theme") || "dark",
   };
 
@@ -266,8 +268,16 @@
       .filter((s) => !isMemorySubagentSession(s))
       .filter((s) => !q || titleOf(s).toLowerCase().includes(q) || (s.directory || "").toLowerCase().includes(q))
       .sort((a, b) => (b.time?.updated || 0) - (a.time?.updated || 0));
+    // 计数不受搜索词影响，但应排除隐藏的记忆子会话
+    const loaded = state.sessions.filter((s) => !isMemorySubagentSession(s)).length;
+    const moreHtml = state.hasMoreSessions
+      ? `<button class="load-more" id="btn-load-more">加载更多会话（已显示 ${loaded} 条）…</button>`
+      : "";
     if (!list.length) {
-      el.sessionList.innerHTML = `<div class="empty-side">${q ? "没有匹配的会话" : "暂无会话，点上方新建"}</div>`;
+      // 过滤后当前页为空但后端仍有下一页时，必须保留「加载更多」，否则真实会话被永久挡住
+      el.sessionList.innerHTML = `<div class="empty-side">${q ? "没有匹配的会话" : "暂无会话，点上方新建"}</div>` + moreHtml;
+      const more = $("btn-load-more");
+      if (more) more.onclick = () => loadSessions(true);
       return;
     }
     let html = "", lastGroup = "";
@@ -282,10 +292,7 @@
         <span class="s-time">${relTime(s.time?.updated)}</span>
       </button>`;
     }
-    if (state.hasMoreSessions) {
-      html += `<button class="load-more" id="btn-load-more">加载更多会话（已显示 ${list.length} 条）…</button>`;
-    }
-    el.sessionList.innerHTML = html;
+    el.sessionList.innerHTML = html + moreHtml;
     el.sessionList.querySelectorAll(".session-item").forEach((b) => {
       b.onclick = () => openSession(b.dataset.sid);
     });
@@ -299,17 +306,19 @@
   const PART_CACHE_MAX = 400;
   function cachedPartHtml(part) {
     if (!part || !part.id) return partHtml(part);
-    const hit = partHtmlCache.get(part.id);
+    // part.id 只在同一消息内唯一，缓存键必须带上 messageID，避免跨消息误命中与互相淘汰
+    const key = (part.messageID || "") + "\u0000" + part.id;
+    const hit = partHtmlCache.get(key);
     if (hit && hit.part === part) return hit.html;
     const html = partHtml(part);
     // 长会话流式更新时 part 对象会不断被新对象替换，限制缓存上限避免内存持续增长
     if (partHtmlCache.size >= PART_CACHE_MAX) {
-      for (const key of partHtmlCache.keys()) {
-        partHtmlCache.delete(key);
+      for (const k of partHtmlCache.keys()) {
+        partHtmlCache.delete(k);
         if (partHtmlCache.size <= PART_CACHE_MAX * 0.75) break;
       }
     }
-    partHtmlCache.set(part.id, { part, html });
+    partHtmlCache.set(key, { part, html });
     return html;
   }
 
@@ -667,7 +676,14 @@
     } catch (e) { console.warn("refreshConfig", e); }
   }
 
-  async function loadBootstrap() {
+  // 端口顺延、后端就绪、手动重启可能同时触发 bootstrap；串行执行避免并发建两个 SSE
+  let bootstrapQueue = Promise.resolve();
+  function loadBootstrap() {
+    bootstrapQueue = bootstrapQueue.catch(() => {}).then(doLoadBootstrap);
+    return bootstrapQueue;
+  }
+
+  async function doLoadBootstrap() {
     const saved = restore();
     try {
       const health = await get("/global/health");
@@ -723,10 +739,11 @@
     }
     renderWorkspaces();
     await loadSessions();
-    if (saved.activeSession && state.sessions.some((s) => s.id === saved.activeSession)) {
+    const visible = state.sessions.filter((s) => !isMemorySubagentSession(s));
+    if (saved.activeSession && visible.some((s) => s.id === saved.activeSession)) {
       await openSession(saved.activeSession);
-    } else if (state.sessions.length) {
-      await openSession(state.sessions.sort((a, b) => (b.time?.updated || 0) - (a.time?.updated || 0))[0].id);
+    } else if (visible.length) {
+      await openSession(visible.sort((a, b) => (b.time?.updated || 0) - (a.time?.updated || 0))[0].id);
     } else {
       renderThread();
     }
@@ -740,10 +757,11 @@
     }
     state.sessionLimit = more ? state.sessionLimit + 100 : 100;
     try {
-      const list = ((await get(`/session?limit=${state.sessionLimit}`)) || [])
-        .filter((s) => !isMemorySubagentSession(s));
-      state.sessions = list;
-      state.hasMoreSessions = list.length >= state.sessionLimit;
+      const raw = (await get(`/session?limit=${state.sessionLimit}`)) || [];
+      // 先按后端原始条数判断是否还有下一页：若隐藏的记忆子会话占满 limit，
+      // 过滤后再判断会导致「加载更多」过早消失。
+      state.hasMoreSessions = raw.length >= state.sessionLimit;
+      state.sessions = raw.filter((s) => !isMemorySubagentSession(s));
     } catch (e) {
       if (!more) { state.sessions = []; state.hasMoreSessions = false; }
     }
@@ -752,8 +770,11 @@
 
   async function loadMessages(sid) {
     if (!sid) return;
+    const seq = ++state.messagesLoadSeq;
     try {
       const list = (await get(`/session/${encodeURIComponent(sid)}/message`)) || [];
+      // 切换会话或后台会话 idle 回调延迟返回时，不能让旧响应覆盖当前时间线
+      if (seq !== state.messagesLoadSeq || sid !== state.activeSession) return;
       state.messages.clear();
       state.parts.clear();
       partHtmlCache.clear();
@@ -772,6 +793,7 @@
   async function openSession(sid) {
     state.activeSession = sid;
     state.autoScroll = true;
+    state.messagesLoadSeq++; // 作废所有在途的旧会话消息加载
     state.permissions = [];
     state.questions = [];
     persist({ directory: state.directory, activeSession: sid });
@@ -789,6 +811,7 @@
         get("/permission").catch(() => []),
         get("/question").catch(() => []),
       ]);
+      if (sid !== state.activeSession) return;
       const merge = (existing, incoming) => {
         const map = new Map();
         for (const item of existing) if (item?.id && forActiveSession(item)) map.set(item.id, item);
@@ -807,6 +830,8 @@
 
   function newSession() {
     state.activeSession = "";
+    state.messagesLoadSeq++;
+    state.diffLoadSeq++;
     state.messages.clear();
     state.parts.clear();
     partHtmlCache.clear();
@@ -823,9 +848,14 @@
   }
 
   async function loadDiff() {
-    if (!state.activeSession) { state.diffs = []; renderInspector(); return; }
-    try { state.diffs = (await get(`/session/${encodeURIComponent(state.activeSession)}/diff`)) || []; }
-    catch (_) { state.diffs = []; }
+    const sid = state.activeSession;
+    if (!sid) { state.diffs = []; renderInspector(); return; }
+    const seq = ++state.diffLoadSeq;
+    try {
+      const diffs = (await get(`/session/${encodeURIComponent(sid)}/diff`)) || [];
+      if (seq !== state.diffLoadSeq || sid !== state.activeSession) return;
+      state.diffs = diffs;
+    } catch (_) { state.diffs = []; }
     el.diffCount.hidden = !state.diffs.length;
     el.diffCount.textContent = String(state.diffs.length);
     renderInspector();
@@ -955,6 +985,8 @@
       return;
     }
     const nodeHtml = (item, depth) => {
+      // 防止符号链接成环导致无限递归
+      if (depth > 12) return "";
       const isDir = item.type === "directory";
       const expanded = isDir && state.expandedDirs.has(item.path);
       const pad = 8 + depth * 14;
@@ -1083,6 +1115,7 @@
         case "message.part.removed":
           state.parts.get(p.messageID)?.delete(p.partID); queueRender(); break;
         case "session.status":
+          if (!sid) break;
           state.status.set(sid, p.status || { type: "idle" });
           renderSessions(); updateSendButton(); queueRender(); break;
         case "session.idle": {
@@ -1126,7 +1159,12 @@
         case "question.v2.rejected":
           state.questions = state.questions.filter((x) => x.id !== p.requestID); queueRender(); break;
         case "session.diff":
-          if (sid === state.activeSession && p.diff) { state.diffs = p.diff; renderInspector(); }
+          if ((!sid || sid === state.activeSession) && p.diff) {
+            state.diffs = p.diff;
+            el.diffCount.hidden = !state.diffs.length;
+            el.diffCount.textContent = String(state.diffs.length);
+            renderInspector();
+          }
           break;
       }
     };
@@ -1140,6 +1178,7 @@
 
   const MAX_ATTACH_BYTES = 10 * 1024 * 1024;
   const MAX_ATTACH_COUNT = 5;
+  let pendingAttachments = 0;
 
   function renderAttachments() {
     const box = $("attachment-chips");
@@ -1157,16 +1196,25 @@
     if (!list.length) return;
     let rejected = 0;
     for (const f of list) {
-      if (state.attachments.length >= MAX_ATTACH_COUNT) { rejected++; continue; }
+      // FileReader 是异步的：必须把在途读取也计入名额，否则一次拖入 >5 个文件会全部通过检查
+      if (state.attachments.length + pendingAttachments >= MAX_ATTACH_COUNT) { rejected++; continue; }
       if (f.size > MAX_ATTACH_BYTES) { rejected++; continue; }
+      pendingAttachments++;
       const reader = new FileReader();
       reader.onload = () => {
-        state.attachments.push({
-          name: f.name || "attachment",
-          mime: f.type || "application/octet-stream",
-          url: String(reader.result || ""),
-        });
-        renderAttachments();
+        pendingAttachments--;
+        if (state.attachments.length < MAX_ATTACH_COUNT) {
+          state.attachments.push({
+            name: f.name || "attachment",
+            mime: f.type || "application/octet-stream",
+            url: String(reader.result || ""),
+          });
+          renderAttachments();
+        }
+      };
+      reader.onerror = () => {
+        pendingAttachments--;
+        toast("读取附件失败：" + (f.name || "未知文件"));
       };
       reader.readAsDataURL(f);
     }
@@ -1185,13 +1233,16 @@
       try { await post(`/session/${encodeURIComponent(state.activeSession)}/abort`); } catch (e) { toast(e.message); }
       return;
     }
+    // 目录检查必须在清空输入框之前，否则用户内容会白白丢失
     if (!state.directory) { toast("请先选择工作目录"); return; }
     el.prompt.value = ""; autoGrow();
+    let createdSid = "";
     try {
       let sid = state.activeSession;
       if (!sid) {
         const s = await post("/session", { title: short(text, 48) });
         sid = s.id;
+        createdSid = sid;
         state.activeSession = sid;
         state.sessions.unshift(s);
         state.autoScroll = true;
@@ -1213,6 +1264,13 @@
       updateSendButton(); queueRender();
     } catch (e) {
       el.prompt.value = text; autoGrow();
+      if (createdSid) {
+        // prompt_async 失败时回滚刚创建的空会话，避免列表里留下无法发送的幽灵会话
+        state.sessions = state.sessions.filter((s) => s.id !== createdSid);
+        state.activeSession = "";
+        persist({ directory: state.directory, activeSession: "" });
+        renderSessions(); renderThread();
+      }
       toast("发送失败：" + e.message);
     }
   }
@@ -1287,7 +1345,7 @@
         await loadBootstrap();
       } else {
         toast("启动失败，已打开诊断页");
-        location.href = "diagnostics.html?port=" + PORT;
+        location.href = "diagnostics.html?port=" + (status?.backend?.port || PORT);
       }
     } catch (e) { toast(String(e)); }
   }
