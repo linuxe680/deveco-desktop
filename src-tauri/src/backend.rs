@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{
     fs::OpenOptions,
     io::{Read, Seek, Write},
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -14,6 +14,8 @@ use std::{
 use crate::{platform, settings::Settings};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
+const LOG_ROTATE_BYTES: u64 = 2 * 1024 * 1024;
+const PORT_CANDIDATES: u16 = 20;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BackendStatus {
@@ -69,9 +71,9 @@ impl BackendManager {
             .unwrap_or_default()
     }
 
-    /// 若已有可用后端则复用，否则启动一个新后端并等待就绪。
+    /// 若已有可用后端则复用，否则挑选空闲端口启动新后端并等待就绪。
     pub fn ensure(&self, settings: &Settings) -> BackendStatus {
-        let port = settings.port;
+        let port = choose_port(settings.port);
         if probe(port) {
             let mut guard = self.inner.lock().unwrap();
             guard.status = BackendStatus {
@@ -108,6 +110,7 @@ impl BackendManager {
         if let Some(parent) = log.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        rotate_log(&log);
         let file = OpenOptions::new().create(true).append(true).open(&log).ok();
         let stderr_file = file.as_ref().and_then(|f| f.try_clone().ok());
 
@@ -207,6 +210,10 @@ impl BackendManager {
                 };
             }
         } else {
+            // 启动失败但子进程仍在运行时必须回收，否则会泄漏 deveco 进程并占用端口
+            if child.try_wait().ok().flatten().is_none() {
+                platform::terminate_process_tree(&mut child);
+            }
             let detail = early_exit.unwrap_or_else(|| "等待服务就绪超时（45 秒）".into());
             let tail = tail_log(&log, 2000);
             let error = if tail.is_empty() {
@@ -248,6 +255,37 @@ pub fn crash_log_path() -> PathBuf {
     platform::config_dir().join("crash.log")
 }
 
+/// 首选配置端口；若已被非 deveco 服务占用则顺延探测空闲端口，避免始终卡死在冲突端口。
+pub fn choose_port(preferred: u16) -> u16 {
+    if probe(preferred) {
+        return preferred;
+    }
+    for offset in 0..PORT_CANDIDATES {
+        let candidate = preferred.wrapping_add(offset);
+        if candidate > 0 && port_free(candidate) {
+            return candidate;
+        }
+    }
+    preferred
+}
+
+fn port_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// 日志超过阈值时轮转为 .1，避免长期运行把磁盘写满。
+fn rotate_log(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() < LOG_ROTATE_BYTES {
+        return;
+    }
+    let backup = path.with_extension("log.1");
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::rename(path, &backup);
+}
+
 pub fn tail_log(path: &Path, max_bytes: usize) -> String {
     let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
@@ -255,7 +293,18 @@ pub fn tail_log(path: &Path, max_bytes: usize) -> String {
     let Ok(len) = f.metadata().map(|m| m.len()) else {
         return String::new();
     };
-    let start = len.saturating_sub(max_bytes as u64);
+    let mut start = len.saturating_sub(max_bytes as u64);
+    // 若截断点落在多字节 UTF-8 字符中间，向后跳过续字节，避免首字符乱码
+    if start > 0 && start < len && f.seek(std::io::SeekFrom::Start(start)).is_ok() {
+        for _ in 0..4 {
+            let mut byte = [0u8; 1];
+            if f.read(&mut byte).is_ok() && (byte[0] & 0xC0) == 0x80 {
+                start += 1;
+            } else {
+                break;
+            }
+        }
+    }
     let _ = f.seek(std::io::SeekFrom::Start(start));
     let mut buf = Vec::new();
     let _ = f.read_to_end(&mut buf);
@@ -357,5 +406,30 @@ mod tests {
             "HTTP/1.1 200 OK\r\n\r\n{\"healthy\":false}"
         ));
         assert!(!is_health_response("HTTP/1.1 404 Not Found\r\n\r\n"));
+    }
+
+    #[test]
+    fn tail_log_does_not_split_utf8_char() {
+        let dir = std::env::temp_dir().join(format!("deveco-tail-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("log.txt");
+        // "中文" 各占 3 字节，截在第二个字符中间
+        std::fs::write(&path, "中文测试".as_bytes()).unwrap();
+        let tail = tail_log(&path, 7);
+        assert!(
+            !tail.contains('\u{FFFD}'),
+            "tail_log 截断了 UTF-8 字符: {tail}"
+        );
+        assert_eq!(tail, "测试");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn choose_port_skips_occupied_port() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied = listener.local_addr().unwrap().port();
+        let chosen = choose_port(occupied);
+        assert_ne!(chosen, occupied);
+        assert!(chosen > 0);
     }
 }

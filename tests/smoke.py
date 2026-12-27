@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""前端无头冒烟测试：全 mock 后端，不依赖真实 deveco 服务。
+
+运行：python3 tests/smoke.py
+前置：pip install playwright && playwright install chromium
+"""
+
+import json
+import re
+import sys
+import tempfile
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+FRONTEND = ROOT / "frontend"
+
+PATCH = """@@ -1,3 +1,4 @@
+ const a = 1;
+-const b = 2;
++const b = 3;
++const c = 4;
+ const d = 5;
+"""
+DIFFS = [{"file": "src/main.ts", "additions": 2, "deletions": 1, "patch": PATCH}]
+TREE = [{"name": "config.json", "path": "config.json", "absolute": "/tmp/config.json",
+         "type": "file", "ignored": False}]
+SESSION = {"id": "ses-active", "title": "Demo", "time": {"updated": 9999999999999}}
+STATUS = {
+    "platform": "macOS", "version": "0.2.0", "ui_mode": "glass", "port": 4096,
+    "backend": {
+        "ok": False, "owned": False, "port": 4096,
+        "command": "node deveco serve --port 4096", "log_path": "/tmp/backend.log",
+        "error": "后端启动超时（45 秒）",
+        "hint": "端口 `4096` 可能被其他程序占用，运行 `deveco serve --port 4096` 查看报错。",
+    },
+    "log_tail": "[warn] no healthy response",
+    "crash_tail": "[ts=1] panel test @ src/lib.rs:10:5",
+}
+
+INIT_JS = """
+window.__invokes = [];
+window.__sse = null;
+window.__requests = [];
+class FakeSSE {
+  constructor(url){ this.url = url; window.__sse = this; setTimeout(()=>this.onopen && this.onopen(), 10); }
+  close(){}
+}
+window.EventSource = FakeSSE;
+window.__TAURI_INTERNALS__ = {
+  invoke: async (cmd, args) => {
+    window.__invokes.push({cmd, args});
+    if (cmd === "get_status") return %s;
+    return null;
+  }
+};
+localStorage.setItem("deveco-glass-v1:state", JSON.stringify({
+  directory: "/tmp/demo", activeSession: "ses-active", workspaces: ["/tmp/demo"]
+}));
+""" % json.dumps(STATUS)
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+    print(f"  ✓ {msg}")
+
+
+def install_routes(page):
+    def handler(route):
+        url = route.request.url
+        page.evaluate("(u) => window.__requests.push(u)", url)
+        if "/global/health" in url:
+            body = {"healthy": True, "version": "0.3.1"}
+        elif "/config/providers" in url or "/config" in url:
+            body = {"model": "demo/m", "providers": []}
+        elif "/session?limit" in url:
+            body = [SESSION]
+        elif "/diff" in url:
+            body = DIFFS
+        elif "/file/content" in url:
+            body = {"type": "text", "content": '{"hello": "world"}\n'}
+        elif "/file?path" in url:
+            body = TREE
+        elif "/session/" in url and "/prompt_async" in url:
+            body = {}
+        elif any(k in url for k in ("/agent", "/project", "/permission", "/question", "/session/status", "/message")):
+            body = []
+        else:
+            route.abort()
+            return
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route(re.compile(r"http://127\.0\.0\.1:\d+/.*"), handler)
+
+
+def test_glass(page):
+    print("[glass.html]")
+    page.add_init_script(INIT_JS)
+    install_routes(page)
+    page.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    page.wait_for_timeout(400)
+
+    check(page.text_content("#app-version") == "v0.2.0", "版本号从 get_status 同步")
+    check(page.locator("#session-list .session-item").count() == 1, "会话列表加载")
+
+    # 会话隔离
+    page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"p-other", sessionID:"ses-other", permission:"Bash"}})})')
+    page.wait_for_timeout(80)
+    check(page.locator('[data-perm="p-other"]').count() == 0, "跨会话授权卡片不串台")
+    page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"p-active", sessionID:"ses-active", permission:"Bash"}})})')
+    page.wait_for_timeout(80)
+    check(page.locator('[data-perm="p-active"]').count() == 1, "当前会话授权卡片显示")
+    page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.replied", properties:{requestID:"p-active"}})})')
+    page.wait_for_timeout(80)
+    check(page.locator('[data-perm="p-active"]').count() == 0, "授权回复后卡片清除")
+
+    # diff 统一 / 并排
+    page.click("#btn-diff")
+    page.wait_for_timeout(150)
+    check(page.locator(".diff-unified .diff-line.add").count() == 2, "统一 diff 行数正确")
+    page.click("#btn-diff-mode")
+    page.wait_for_timeout(80)
+    check(page.locator(".diff-split .diff-cell.del").count() == 1
+          and page.locator(".diff-split .diff-cell.add").count() == 2, "并排 diff 行列匹配")
+    check("split-mode" in page.get_attribute("#inspector", "class"), "并排模式自动加宽抽屉")
+
+    # 文件预览与插入 @路径
+    page.click("#tab-files")
+    page.wait_for_timeout(150)
+    page.click(".tree-preview")
+    page.wait_for_timeout(150)
+    check('{"hello": "world"}' in page.inner_text("#file-preview-content"), "文件内容预览")
+    page.click("#btn-preview-insert")
+    check("@config.json" in page.input_value("#prompt"), "一键插入 @路径")
+
+    # 字体偏好同步
+    page.evaluate("window.__devecoSettingsToggle()")
+    page.wait_for_timeout(100)
+    page.click('[data-tab="general"]')
+    page.wait_for_timeout(100)
+    ui = page.locator('[data-font="uiFont"]')
+    ui.fill("JetBrains Mono")
+    ui.dispatch_event("change")
+    page.wait_for_timeout(100)
+    calls = page.evaluate("window.__invokes.filter(x => x.cmd === 'set_font_prefs')")
+    check(bool(calls) and calls[-1]["args"]["uiFont"] == "JetBrains Mono", "字体偏好调用 set_font_prefs")
+
+    # 附件选择与发送 payload
+    page.evaluate("window.__devecoSettingsToggle()")
+    page.wait_for_timeout(100)
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as tf:
+        tf.write("hello attachment")
+        attach_path = tf.name
+    page.set_input_files("#file-input", attach_path)
+    page.wait_for_timeout(150)
+    check(page.locator(".attachment-chip").count() == 1, "附件 chip 显示")
+    page.fill("#prompt", "请分析附件")
+    page.evaluate("window.__requests = []")
+    page.click("#btn-send")
+    page.wait_for_timeout(200)
+    payloads = [r for r in page.evaluate("window.__requests") if "/prompt_async" in r]
+    check(len(payloads) == 1, "发送 prompt_async 请求")
+    check(page.locator(".attachment-chip").count() == 0, "发送成功后清空附件")
+    Path(attach_path).unlink(missing_ok=True)
+
+    # 端口自动顺延
+    page.evaluate("window.__requests = []")
+    page.evaluate("window.__devecoBackendPortUpdated(4097)")
+    page.wait_for_timeout(250)
+    requests = page.evaluate("window.__requests")
+    check(any("127.0.0.1:4097" in u for u in requests), "端口顺延后 API/SSE 跟随新端口")
+
+
+def test_diagnostics(page):
+    print("[diagnostics.html]")
+    page2 = page.context.new_page()
+    page2.add_init_script(INIT_JS)
+    page2.add_init_script('localStorage.setItem("deveco-glass-v1:errors", JSON.stringify([{t:Date.now(),kind:"error",message:"模拟前端异常"}]))')
+    page2.goto((FRONTEND / "diagnostics.html").as_uri() + "?port=4096")
+    page2.wait_for_timeout(250)
+    check("后端启动超时" in page2.inner_text("#err-text"), "诊断页展示启动错误")
+    check("deveco serve --port 4096" in page2.inner_text("#hint-text"), "诊断页展示针对性提示")
+    check("panel test" in page2.inner_text("#crash-tail"), "诊断页展示原生崩溃日志")
+    check("模拟前端异常" in page2.inner_text("#frontend-errors"), "诊断页展示前端错误")
+    page2.click("#btn-clear-errors")
+    check("无前端错误记录" in page2.inner_text("#frontend-errors"), "清除前端错误生效")
+    page2.close()
+
+
+def main():
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        try:
+            test_glass(page)
+            test_diagnostics(page)
+            check(not errors, f"无 JS 运行时异常（实际: {errors}）")
+        finally:
+            browser.close()
+    print("\n全部前端冒烟测试通过")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"\n测试失败: {exc}", file=sys.stderr)
+        sys.exit(1)

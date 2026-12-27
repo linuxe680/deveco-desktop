@@ -15,7 +15,7 @@ DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前�
 
 ## 主要能力
 
-- **后端生命周期**：自动探测已有服务并复用，否则启动 `deveco serve --port <port>`；退出时按进程组 / 进程树清理，不会误杀用户自己启动的服务
+- **后端生命周期**：自动探测已有服务并复用；配置端口被占用时自动顺延到空闲端口并同步给前端，退出时按进程组 / 进程树清理，不会误杀用户自己启动的服务；启动失败会清理残留子进程，日志超过 2MB 自动轮转
 - **冷启动不阻塞**：窗口先显示，后端在后台线程就绪后再通知界面刷新或导航
 - **单实例**：重复启动会聚焦已有窗口，不会起第二个后端
 - **设置面板**：通用 / 快捷键 / 服务器 / 提供商 / 模型五个标签页，直连 `/config`、`/auth`、`/config/providers` 等接口；显示、工具展开、搜索、状态、Agent、进度条、文件树等开关即时生效
@@ -26,6 +26,7 @@ DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前�
 - **快捷键自定义**：设置 → 快捷键可点击录制新建会话、设置、搜索、文件树、变更等组合键
 - **变更对比**：文件变更支持「统一 / 并排」视图切换，带行号与增删着色，并排模式自动加宽抽屉
 - **文件内容预览**：文件树与消息附件可预览文本内容（`/file/content`），支持一键把 `@路径` 插入输入框
+- **附件发送**：支持拖拽、粘贴截图或选择文件作为附件发送（单文件上限 10MB、最多 5 个），图片附件内联预览
 - **字体同步**：设置中的界面字体 / 代码字体持久化到 `settings.json`，并同步覆盖官方界面的字体变量
 - **诊断页**：后端启动失败时展示具体错误、针对性提示、平台安装建议、启动命令、日志尾部、原生崩溃日志与前端错误记录，支持一键重试与清除错误
 
@@ -50,7 +51,8 @@ deveco-desktop/
 │   ├── capabilities/     # Tauri 权限配置
 │   ├── custom-ui.css     # 注入到官方界面的外观层
 │   └── tauri.conf.json
-└── .github/workflows/build.yml  # CI：质量门禁 + 四平台构建 + tag 触发 Release 草稿
+├── tests/smoke.py              # 前端 Playwright 冒烟测试（全 mock，无需真实后端）
+└── .github/workflows/build.yml  # CI：质量门禁 + 前端测试 + 四平台构建 + tag 触发 Release 草稿
 ```
 
 ## 快速开始
@@ -106,9 +108,12 @@ cd src-tauri
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all
+
+# 前端冒烟测试（需 pip install playwright && playwright install chromium）
+cd .. && python3 tests/smoke.py
 ```
 
-CI（`.github/workflows/build.yml`）会在四平台构建前先跑上述质量门禁。
+CI（`.github/workflows/build.yml`）会在四平台构建前先跑上述 Rust 质量门禁与前端冒烟测试。
 
 ## 发布
 

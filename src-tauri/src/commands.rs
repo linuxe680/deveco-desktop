@@ -29,7 +29,7 @@ fn snapshot(app: &AppHandle) -> DesktopStatus {
         platform: platform::PLATFORM_LABEL,
         version: env!("CARGO_PKG_VERSION"),
         ui_mode: settings.ui_mode,
-        port: settings.port,
+        port: state.active_port(),
         log_tail: backend::tail_log(&backend::log_path(), 4000),
         crash_tail: backend::tail_log(&backend::crash_log_path(), 2000),
         backend,
@@ -44,7 +44,7 @@ pub fn open_settings(app: AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let (port, theme) = {
         let s = state.settings();
-        (s.port, s.theme.clone())
+        (state.active_port(), s.theme.clone())
     };
     let window = app
         .get_webview_window("main")
@@ -102,14 +102,14 @@ pub async fn restart_backend(app: AppHandle) -> DesktopStatus {
     let snap = snapshot(&app);
 
     if snap.backend.ok {
-        if let Some(window) = app.get_webview_window("main") {
-            let on_diagnostics = window
-                .url()
-                .map(|u| u.path().contains("diagnostics.html"))
-                .unwrap_or(false);
-            if on_diagnostics {
-                let _ = apply_mode(&app, &snap.ui_mode);
-            }
+        crate::sync_ui_with_backend(&app, true, snap.backend.port);
+        let on_diagnostics = app
+            .get_webview_window("main")
+            .and_then(|w| w.url().ok())
+            .map(|u| u.path().contains("diagnostics.html"))
+            .unwrap_or(false);
+        if on_diagnostics {
+            let _ = apply_mode(&app, &snap.ui_mode);
         }
     }
     snap
@@ -136,7 +136,7 @@ pub fn get_log_tail(max_bytes: Option<usize>) -> String {
 #[tauri::command]
 pub fn open_official(app: AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let port = state.settings().port;
+    let port = state.active_port();
     let url = Url::parse(&crate::official_url(&state, port)).map_err(|e| e.to_string())?;
     if let Some(window) = app.get_webview_window("main") {
         window.navigate(url).map_err(|e| e.to_string())?;
@@ -174,7 +174,11 @@ pub fn set_font_prefs(
     let on_backend = app
         .get_webview_window("main")
         .and_then(|w| w.url().ok())
-        .zip(crate::backend_origin(s.port).parse::<Url>().ok())
+        .zip(
+            crate::backend_origin(state.active_port())
+                .parse::<Url>()
+                .ok(),
+        )
         .map(|(cur, backend)| cur.origin() == backend.origin())
         .unwrap_or(false);
     if on_backend {

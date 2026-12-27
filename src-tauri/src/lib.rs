@@ -6,7 +6,10 @@ mod commands;
 mod platform;
 mod settings;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU16, Ordering},
+    Arc, Mutex,
+};
 
 use tauri::{
     menu::{CheckMenuItem, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
@@ -21,6 +24,8 @@ pub struct AppState {
     pub settings: Arc<Mutex<Settings>>,
     /// Tauri 内部页面 origin（macOS: tauri://localhost，Windows: http://tauri.localhost）
     pub app_origin: Arc<Mutex<Option<String>>>,
+    /// 后端实际使用的端口（端口冲突时可能自动顺延，不等于配置端口）
+    pub active_port: Arc<AtomicU16>,
 }
 
 impl AppState {
@@ -30,7 +35,12 @@ impl AppState {
             backend: Arc::new(BackendManager::new(port)),
             settings: Arc::new(Mutex::new(settings)),
             app_origin: Arc::new(Mutex::new(None)),
+            active_port: Arc::new(AtomicU16::new(port)),
         }
+    }
+
+    fn active_port(&self) -> u16 {
+        self.active_port.load(Ordering::Relaxed)
     }
 
     fn settings(&self) -> Settings {
@@ -81,18 +91,13 @@ fn official_url(state: &AppState, port: u16) -> String {
     url.to_string()
 }
 
-/// 仅注入官方后端页面：使用精确 origin 比较，避免 Windows 的 http://tauri.localhost 被误判。
-fn init_script(
-    backend_origin: &str,
-    port: u16,
-    ui_font: Option<&str>,
-    mono_font: Option<&str>,
-) -> String {
+/// 仅注入官方后端页面：限定本机回环地址与候选端口白名单，端口自动顺延后仍生效。
+fn init_script(allowed_ports: &[u16], ui_font: Option<&str>, mono_font: Option<&str>) -> String {
     let css =
         serde_json::to_string(include_str!("../custom-ui.css")).unwrap_or_else(|_| "\"\"".into());
     let font_css = serde_json::to_string(&font_override_css(ui_font, mono_font))
         .unwrap_or_else(|_| "\"\"".into());
-    let origin = serde_json::to_string(backend_origin).unwrap_or_else(|_| "\"\"".into());
+    let ports = serde_json::to_string(allowed_ports).unwrap_or_else(|_| "[]".into());
     let mod_key = if cfg!(target_os = "macos") {
         "metaKey:true"
     } else {
@@ -100,9 +105,13 @@ fn init_script(
     };
     format!(
         r#"(function(){{
-  var BACKEND_ORIGIN={origin}, PORT={port}, MOD_KEY={{{mod_key}}};
+  var ALLOWED_PORTS={ports}, MOD_KEY={{{mod_key}}};
   var css={css}, FONT_CSS={font_css};
-  function isBackend(){{ return location.origin===BACKEND_ORIGIN; }}
+  function isBackend(){{
+    if(location.protocol!=="http:")return false;
+    if(location.hostname!=="127.0.0.1"&&location.hostname!=="localhost")return false;
+    return ALLOWED_PORTS.indexOf(Number(location.port||80))>=0;
+  }}
   function openOfficialSettings(){{
     if(!isBackend()||window.__devecoSettingsRequested)return;
     if(location.search.indexOf("openSettings=1")===-1)return;
@@ -182,7 +191,7 @@ fn app_origin_of(state: &AppState) -> String {
 
 fn app_url(state: &AppState, mode: &str, backend_ok: bool) -> String {
     let s = state.settings();
-    let p = s.port;
+    let p = state.active_port();
     let origin = app_origin_of(state);
     if mode == "glass" {
         format!("{origin}/glass.html?port={p}&theme={}", s.theme)
@@ -364,15 +373,18 @@ fn sync_ui_with_backend(app: &AppHandle, ok: bool, port: u16) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    state.active_port.store(port, Ordering::Relaxed);
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     let current = window.url().map(|u| u.to_string()).unwrap_or_default();
     if current.contains("glass.html") {
         let js = if ok {
-            "window.__devecoBackendReady&&window.__devecoBackendReady()"
+            format!(
+                "window.__devecoSettingsPortUpdated&&window.__devecoSettingsPortUpdated({port});window.__devecoBackendPortUpdated&&window.__devecoBackendPortUpdated({port});window.__devecoBackendReady&&window.__devecoBackendReady()"
+            )
         } else {
-            "window.__devecoBackendFailed&&window.__devecoBackendFailed()"
+            "window.__devecoBackendFailed&&window.__devecoBackendFailed()".into()
         };
         let _ = window.eval(js);
         return;
@@ -430,10 +442,13 @@ pub fn run() {
     let settings = Settings::load();
     let p = settings.port;
     let mode = settings.ui_mode.clone();
-    let backend_origin = backend_origin(p);
+    // 候选端口与 backend::choose_port 保持一致，端口自动顺延后注入脚本仍然命中官方页
+    let allowed_ports: Vec<u16> = (0..20)
+        .map(|i| p.wrapping_add(i))
+        .filter(|&x| x > 0)
+        .collect();
     let script = init_script(
-        &backend_origin,
-        p,
+        &allowed_ports,
         settings.ui_font.as_deref(),
         settings.mono_font.as_deref(),
     );
@@ -530,7 +545,7 @@ pub fn run() {
             }
             "diagnostics" => {
                 let state = app.state::<AppState>();
-                let p = state.settings().port;
+                let p = state.active_port();
                 let origin = app_origin_of(&state);
                 let url = format!("{origin}/diagnostics.html?port={p}");
                 if let Some(w) = app.get_webview_window("main") {
@@ -591,13 +606,13 @@ mod tests {
     #[test]
     fn init_script_is_valid_javascript() {
         let script = init_script(
-            "http://127.0.0.1:4096",
-            4096,
+            &[4096, 4097, 4098],
             Some("JetBrains Mono"),
             Some("Fira Code"),
         );
         assert!(script.contains("__devecoApplyFonts"));
         assert!(script.contains("JetBrains Mono"));
+        assert!(script.contains("ALLOWED_PORTS"));
         let path =
             std::env::temp_dir().join(format!("deveco-init-script-{}.js", std::process::id()));
         if std::fs::write(&path, &script).is_ok() {

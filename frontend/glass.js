@@ -4,8 +4,8 @@
 
   const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
   const qs = new URLSearchParams(location.search);
-  const PORT = Number(qs.get("port") || window.__DEVECO_PORT__ || 4096);
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let PORT = Number(qs.get("port") || window.__DEVECO_PORT__ || 4096);
+  let BASE = `http://127.0.0.1:${PORT}`;
   const LS = "deveco-glass-v1";
   function recordError(kind, message, source) {
     try {
@@ -99,6 +99,7 @@
     status: new Map(),     // sessionID -> status.type
     permissions: [],
     questions: [],
+    attachments: [],
     diffs: [],
     inspectorView: "diff",
     diffMode: localStorage.getItem(LS + ":diffMode") === "split" ? "split" : "unified",
@@ -323,8 +324,12 @@
     }
     if (part.type === "file") {
       const name = part.filename || part.mime || "附件";
+      const url = part.url || "";
+      const img = url.startsWith("data:image/")
+        ? `<img class="part-image" src="${esc(url)}" alt="${esc(name)}" />`
+        : `<button class="part-file-preview" data-file-path="${esc(part.filename || "")}">预览文件内容</button>`;
       return `<details class="part-tool" open><summary><span class="t-icon">FILE</span><span class="t-title">${esc(name)}</span></summary>
-        <div class="t-detail"><button class="part-file-preview" data-file-path="${esc(part.filename || "")}">预览文件内容</button></div></details>`;
+        <div class="t-detail">${img}</div></details>`;
     }
     if (part.type === "step-finish") {
       const tok = part.tokens?.total;
@@ -784,6 +789,8 @@
     partHtmlCache.clear();
     state.permissions = [];
     state.questions = [];
+    state.attachments = [];
+    renderAttachments();
     state.diffs = [];
     persist({ directory: state.directory, activeSession: "" });
     renderSessions();
@@ -1108,9 +1115,49 @@
     el.prompt.style.height = Math.min(el.prompt.scrollHeight, 220) + "px";
   }
 
+  const MAX_ATTACH_BYTES = 10 * 1024 * 1024;
+  const MAX_ATTACH_COUNT = 5;
+
+  function renderAttachments() {
+    const box = $("attachment-chips");
+    box.hidden = !state.attachments.length;
+    box.innerHTML = state.attachments.map((a, i) =>
+      `<span class="attachment-chip" title="${esc(a.name)}"><span>📎 ${esc(a.name)}</span><button data-rm="${i}" title="移除">×</button></span>`
+    ).join("");
+    box.querySelectorAll("[data-rm]").forEach((b) => {
+      b.onclick = () => { state.attachments.splice(Number(b.dataset.rm), 1); renderAttachments(); };
+    });
+  }
+
+  function addAttachments(files) {
+    const list = [...(files || [])];
+    if (!list.length) return;
+    let rejected = 0;
+    for (const f of list) {
+      if (state.attachments.length >= MAX_ATTACH_COUNT) { rejected++; continue; }
+      if (f.size > MAX_ATTACH_BYTES) { rejected++; continue; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        state.attachments.push({
+          name: f.name || "attachment",
+          mime: f.type || "application/octet-stream",
+          url: String(reader.result || ""),
+        });
+        renderAttachments();
+      };
+      reader.readAsDataURL(f);
+    }
+    if (rejected) toast(`已跳过 ${rejected} 个文件（单文件上限 10MB，最多 5 个附件）`);
+  }
+
   async function send() {
     const text = el.prompt.value.trim();
-    if (!text) return;
+    const parts = [];
+    if (text) parts.push({ type: "text", text });
+    for (const a of state.attachments) {
+      parts.push({ type: "file", url: a.url, mediaType: a.mime, mime: a.mime, filename: a.name });
+    }
+    if (!parts.length) return;
     if (["busy", "retry"].includes(state.status.get(state.activeSession)?.type)) {
       try { await post(`/session/${encodeURIComponent(state.activeSession)}/abort`); } catch (e) { toast(e.message); }
       return;
@@ -1128,7 +1175,7 @@
         persist({ directory: state.directory, activeSession: sid });
         renderSessions();
       }
-      const body = { parts: [{ type: "text", text }] };
+      const body = { parts };
       const agent = el.agent.value;
       if (agent) body.agent = agent;
       const model = el.model.value;
@@ -1137,6 +1184,8 @@
         body.model = { providerID, modelID };
       }
       await post(`/session/${encodeURIComponent(sid)}/prompt_async`, body);
+      state.attachments = [];
+      renderAttachments();
       state.status.set(sid, { type: "busy" });
       updateSendButton(); queueRender();
     } catch (e) {
@@ -1240,6 +1289,20 @@
     el.health.onclick = () => { if (!el.health.classList.contains("ok")) restartBackend(); else loadBootstrap(); };
 
     el.send.onclick = send;
+    $("btn-attach").onclick = () => $("file-input").click();
+    $("file-input").onchange = (e) => { addAttachments(e.target.files); e.target.value = ""; };
+    const composer = $("composer");
+    composer.addEventListener("dragover", (e) => { e.preventDefault(); composer.classList.add("drag-over"); });
+    composer.addEventListener("dragleave", (e) => {
+      if (!composer.contains(e.relatedTarget)) composer.classList.remove("drag-over");
+    });
+    composer.addEventListener("drop", (e) => {
+      e.preventDefault(); composer.classList.remove("drag-over");
+      if (e.dataTransfer?.files?.length) addAttachments(e.dataTransfer.files);
+    });
+    el.prompt.addEventListener("paste", (e) => {
+      if (e.clipboardData?.files?.length) { e.preventDefault(); addAttachments(e.clipboardData.files); }
+    });
     el.prompt.addEventListener("input", autoGrow);
     el.prompt.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
@@ -1350,6 +1413,16 @@
   window.__devecoBackendFailed = () => {
     setHealth(false, "后端未连接");
     toast("DevEco 服务未就绪，点击左下角状态可重试");
+  };
+  // 配置端口被占用而自动顺延时，前端 API / SSE / 设置面板统一跟随实际端口
+  window.__devecoBackendPortUpdated = (p) => {
+    if (!p || p === PORT) return;
+    PORT = Number(p);
+    BASE = `http://127.0.0.1:${PORT}`;
+    const next = new URLSearchParams(location.search);
+    next.set("port", String(PORT));
+    try { history.replaceState(null, "", location.pathname + "?" + next.toString()); } catch (_) {}
+    loadBootstrap();
   };
 
   setTheme(state.theme);

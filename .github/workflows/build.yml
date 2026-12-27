@@ -42,9 +42,27 @@ jobs:
         working-directory: src-tauri
         run: cargo test --all
 
+  frontend-tests:
+    name: 前端冒烟测试 · Playwright
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 Playwright 与 Chromium
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: 运行前端冒烟测试
+        run: python3 tests/smoke.py
+
   build:
     name: ${{ matrix.os }} · ${{ matrix.target }}
-    needs: quality
+    needs: [quality, frontend-tests]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

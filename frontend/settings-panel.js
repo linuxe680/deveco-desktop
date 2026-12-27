@@ -6,8 +6,13 @@
   "use strict";
 
   const qs = new URLSearchParams(location.search);
-  const PORT = Number(qs.get("port") || 4096);
-  const BASE = `http://127.0.0.1:${PORT}`;
+  let PORT = Number(qs.get("port") || 4096);
+  let BASE = `http://127.0.0.1:${PORT}`;
+  window.__devecoSettingsPortUpdated = (p) => {
+    if (!p || p === PORT) return;
+    PORT = Number(p);
+    BASE = `http://127.0.0.1:${PORT}`;
+  };
   const LS = "deveco-glass-v1";
   const PREFS = LS + ":prefs";
   const HIDDEN = LS + ":hiddenModels";

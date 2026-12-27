@@ -88,9 +88,12 @@
 
       <div class="composer-area">
         <div class="composer glass" id="composer">
-          <textarea id="prompt" rows="1" placeholder="向 DevEco Code 提问，或描述要完成的任务…"></textarea>
+          <div class="attachment-chips" id="attachment-chips" hidden></div>
+          <textarea id="prompt" rows="1" placeholder="向 DevEco Code 提问，或描述要完成的任务…（支持拖拽 / 粘贴文件）"></textarea>
+          <input type="file" id="file-input" multiple hidden />
           <div class="composer-bar">
             <div class="composer-left">
+              <button class="icon-btn small" id="btn-attach" title="添加附件（也支持拖拽 / 粘贴）">📎</button>
               <div class="select-wrap compact">
                 <select id="agent-select" title="Agent"></select>
                 <span class="select-caret">⌄</span>
