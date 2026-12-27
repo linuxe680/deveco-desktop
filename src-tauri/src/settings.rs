@@ -34,6 +34,10 @@ pub struct Settings {
     #[serde(default)]
     pub deveco_bin: Option<String>,
     #[serde(default)]
+    pub ui_font: Option<String>,
+    #[serde(default)]
+    pub mono_font: Option<String>,
+    #[serde(default)]
     pub window: Option<WindowGeometry>,
     #[serde(skip)]
     env_overrides: EnvOverrides,
@@ -56,6 +60,8 @@ impl Default for Settings {
             port: default_port(),
             theme: default_theme(),
             deveco_bin: None,
+            ui_font: None,
+            mono_font: None,
             window: None,
             env_overrides: EnvOverrides::default(),
         }
@@ -63,6 +69,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 更新字体偏好并原子落盘；仅在实际变化时写盘。
+    pub fn set_fonts(&mut self, ui_font: Option<String>, mono_font: Option<String>) {
+        let clean = |v: Option<String>| {
+            v.map(|s| s.trim().replace(['"', '\'', ';', '{', '}'], ""))
+                .filter(|s| !s.is_empty())
+        };
+        let ui = clean(ui_font);
+        let mono = clean(mono_font);
+        if self.ui_font == ui && self.mono_font == mono {
+            return;
+        }
+        self.ui_font = ui;
+        self.mono_font = mono;
+        self.save();
+    }
+
     pub fn file_path() -> PathBuf {
         config_dir().join("settings.json")
     }
@@ -226,6 +248,31 @@ mod tests {
         assert_eq!(disk.port, 7777);
         assert_eq!(s.ui_mode, "glass");
         assert_eq!(s.port, 5000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn font_prefs_are_sanitized_and_persisted() {
+        let dir =
+            std::env::temp_dir().join(format!("deveco-settings-font-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut s = Settings {
+            port: 5555,
+            ..Default::default()
+        };
+        s.set_fonts(
+            Some("  \"JetBrains Mono\"  ".into()),
+            Some("Fira Code;".into()),
+        );
+        s.save_to(&path).unwrap();
+        let back: Settings =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back.ui_font.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(back.mono_font.as_deref(), Some("Fira Code"));
+        s.set_fonts(None, None);
+        assert_eq!(s.ui_font, None);
+        assert_eq!(s.mono_font, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -99,3 +100,37 @@ jobs:
           name: deveco-code-${{ matrix.target }}
           path: src-tauri/target/${{ matrix.target }}/release/bundle/
           if-no-files-found: error
+
+  release:
+    name: 创建 Release 草稿
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deveco-code-*
+          path: artifacts
+
+      - name: 汇总安装包并生成 SHA256SUMS
+        run: |
+          mkdir -p release
+          while IFS= read -r -d '' f; do
+            rel="${f#artifacts/}"
+            target="${rel%%/*}"
+            cp "$f" "release/${target}-$(basename "$f")"
+          done < <(find artifacts -type f \( \
+            -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
+            -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \) -print0)
+          cd release
+          shasum -a 256 * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 创建 Release 草稿
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: release/*

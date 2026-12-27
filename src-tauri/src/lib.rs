@@ -42,10 +42,56 @@ impl AppState {
     }
 }
 
+fn clean_font_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '"' | '\'' | ';' | '{' | '}' | '\n' | '\r'))
+        .collect()
+}
+
+fn font_override_css(ui_font: Option<&str>, mono_font: Option<&str>) -> String {
+    let mut css = String::new();
+    if let Some(f) = ui_font.map(clean_font_name).filter(|s| !s.is_empty()) {
+        css.push_str(&format!(
+            ":root{{--font-family-sans:\"{f}\", -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei UI\", \"Noto Sans CJK SC\", sans-serif !important;}}\n"
+        ));
+    }
+    if let Some(f) = mono_font.map(clean_font_name).filter(|s| !s.is_empty()) {
+        css.push_str(&format!(
+            ":root{{--font-family-mono:\"{f}\", ui-monospace, SFMono-Regular, \"JetBrains Mono Nerd Font Mono\", \"Cascadia Code\", Consolas, Menlo, Monaco, monospace !important;}}\n"
+        ));
+    }
+    css
+}
+
+/// 官方界面地址，附带用户字体偏好参数，保证从玻璃页切换过去时也能立刻同步字体。
+fn official_url(state: &AppState, port: u16) -> String {
+    let s = state.settings();
+    let mut url = Url::parse(&backend_origin(port)).unwrap_or_else(|_| {
+        Url::parse("http://127.0.0.1:4096/").unwrap_or_else(|_| Url::parse("about:blank").unwrap())
+    });
+    {
+        let mut q = url.query_pairs_mut();
+        if let Some(f) = s.ui_font.as_deref().filter(|s| !s.is_empty()) {
+            q.append_pair("deveco_ui_font", f);
+        }
+        if let Some(f) = s.mono_font.as_deref().filter(|s| !s.is_empty()) {
+            q.append_pair("deveco_mono_font", f);
+        }
+    }
+    url.to_string()
+}
+
 /// 仅注入官方后端页面：使用精确 origin 比较，避免 Windows 的 http://tauri.localhost 被误判。
-fn init_script(backend_origin: &str, port: u16) -> String {
+fn init_script(
+    backend_origin: &str,
+    port: u16,
+    ui_font: Option<&str>,
+    mono_font: Option<&str>,
+) -> String {
     let css =
         serde_json::to_string(include_str!("../custom-ui.css")).unwrap_or_else(|_| "\"\"".into());
+    let font_css = serde_json::to_string(&font_override_css(ui_font, mono_font))
+        .unwrap_or_else(|_| "\"\"".into());
     let origin = serde_json::to_string(backend_origin).unwrap_or_else(|_| "\"\"".into());
     let mod_key = if cfg!(target_os = "macos") {
         "metaKey:true"
@@ -55,7 +101,7 @@ fn init_script(backend_origin: &str, port: u16) -> String {
     format!(
         r#"(function(){{
   var BACKEND_ORIGIN={origin}, PORT={port}, MOD_KEY={{{mod_key}}};
-  var css={css};
+  var css={css}, FONT_CSS={font_css};
   function isBackend(){{ return location.origin===BACKEND_ORIGIN; }}
   function openOfficialSettings(){{
     if(!isBackend()||window.__devecoSettingsRequested)return;
@@ -72,6 +118,29 @@ fn init_script(backend_origin: &str, port: u16) -> String {
       if(++tries>=3)clearInterval(t);
     }},500);
   }}
+  function fontCss(ui,mono){{
+    function clean(s){{return String(s||"").replace(/["';{{}}]/g,"");}}
+    ui=clean(ui);mono=clean(mono);
+    var c="";
+    if(ui) c+=':root{{--font-family-sans:"'+ui+'", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif !important;}}\n';
+    if(mono) c+=':root{{--font-family-mono:"'+mono+'", ui-monospace, SFMono-Regular, "JetBrains Mono Nerd Font Mono", "Cascadia Code", Consolas, Menlo, Monaco, monospace !important;}}\n';
+    return c;
+  }}
+  function setFontCss(next){{
+    if(!isBackend())return;
+    var head=document.head;
+    if(!head)return;
+    var el=document.getElementById("deveco-fonts");
+    if(!el){{el=document.createElement("style");el.id="deveco-fonts";el.type="text/css";head.appendChild(el);}}
+    if(el.textContent!==next)el.textContent=next;
+    FONT_CSS=next;
+  }}
+  function applyFonts(){{
+    var q=new URLSearchParams(location.search);
+    var ui=q.get("deveco_ui_font"),mono=q.get("deveco_mono_font");
+    setFontCss((ui!==null||mono!==null)?fontCss(ui,mono):FONT_CSS);
+  }}
+  window.__devecoApplyFonts=function(ui,mono){{setFontCss(fontCss(ui,mono));}};
   function apply(){{
     if(!isBackend())return;
     var root=document.documentElement,head=document.head;
@@ -80,6 +149,7 @@ fn init_script(backend_origin: &str, port: u16) -> String {
     if(!el){{el=document.createElement("style");el.id="deveco-custom-ui";el.type="text/css";}}
     if(el.parentNode!==head||el.nextSibling)head.appendChild(el);
     if(el.textContent!==css)el.textContent=css;
+    applyFonts();
   }}
   function addSwitch(){{
     if(!isBackend()||!document.body||document.getElementById("deveco-glass-switch"))return;
@@ -117,7 +187,7 @@ fn app_url(state: &AppState, mode: &str, backend_ok: bool) -> String {
     if mode == "glass" {
         format!("{origin}/glass.html?port={p}&theme={}", s.theme)
     } else if backend_ok {
-        format!("{}/", backend_origin(p))
+        official_url(state, p)
     } else {
         format!("{origin}/diagnostics.html?port={p}&mode=official")
     }
@@ -311,7 +381,7 @@ fn sync_ui_with_backend(app: &AppHandle, ok: bool, port: u16) {
     let mode = state.settings().ui_mode;
     let target = if mode == "official" {
         if ok {
-            format!("http://127.0.0.1:{port}/")
+            official_url(&state, port)
         } else {
             format!("{origin}/diagnostics.html?port={port}&mode=official")
         }
@@ -326,12 +396,47 @@ fn sync_ui_with_backend(app: &AppHandle, ok: bool, port: u16) {
     }
 }
 
+/// 把 Rust panic 写入 crash.log，便于用户反馈时定位原生层崩溃。
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("{info}");
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_default();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = platform::config_dir().join("crash.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let _ = writeln!(f, "[ts={ts}] {msg} @ {loc}");
+        }
+        default_hook(info);
+    }));
+}
+
 pub fn run() {
+    install_panic_hook();
     let settings = Settings::load();
     let p = settings.port;
     let mode = settings.ui_mode.clone();
     let backend_origin = backend_origin(p);
-    let script = init_script(&backend_origin, p);
+    let script = init_script(
+        &backend_origin,
+        p,
+        settings.ui_font.as_deref(),
+        settings.mono_font.as_deref(),
+    );
 
     tauri::Builder::default()
         // 单实例必须最先注册：重复启动时聚焦已有窗口，不再起第二个后端
@@ -353,6 +458,7 @@ pub fn run() {
             commands::get_log_tail,
             commands::open_official,
             commands::notify,
+            commands::set_font_prefs,
         ])
         .setup(move |app| {
             platform::install_terminate_handler();
@@ -476,4 +582,37 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_script_is_valid_javascript() {
+        let script = init_script(
+            "http://127.0.0.1:4096",
+            4096,
+            Some("JetBrains Mono"),
+            Some("Fira Code"),
+        );
+        assert!(script.contains("__devecoApplyFonts"));
+        assert!(script.contains("JetBrains Mono"));
+        let path =
+            std::env::temp_dir().join(format!("deveco-init-script-{}.js", std::process::id()));
+        if std::fs::write(&path, &script).is_ok() {
+            if let Ok(out) = std::process::Command::new("node")
+                .arg("--check")
+                .arg(&path)
+                .output()
+            {
+                assert!(
+                    out.status.success(),
+                    "init_script JS syntax error: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }

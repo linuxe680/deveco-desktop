@@ -7,6 +7,26 @@
   const PORT = Number(qs.get("port") || window.__DEVECO_PORT__ || 4096);
   const BASE = `http://127.0.0.1:${PORT}`;
   const LS = "deveco-glass-v1";
+  function recordError(kind, message, source) {
+    try {
+      const key = LS + ":errors";
+      let list = JSON.parse(localStorage.getItem(key) || "[]");
+      if (!Array.isArray(list)) list = [];
+      list.push({
+        t: Date.now(),
+        kind,
+        message: String(message || "").slice(0, 1000),
+        source: String(source || "").slice(0, 300),
+      });
+      if (list.length > 20) list = list.slice(-20);
+      localStorage.setItem(key, JSON.stringify(list));
+    } catch (_) {}
+  }
+  window.addEventListener("error", (e) =>
+    recordError("error", e.message, (e.filename || "") + ":" + (e.lineno || 0)));
+  window.addEventListener("unhandledrejection", (e) =>
+    recordError("unhandledrejection", e.reason?.message || String(e.reason), location.pathname));
+
   const PREFS_KEY = LS + ":prefs";
   const KBD_KEY = LS + ":kbd";
   const KBD_DEFAULTS = {

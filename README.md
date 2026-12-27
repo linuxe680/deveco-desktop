@@ -24,7 +24,8 @@ DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前�
 - **可靠的会话视图**：刷新、切换会话、SSE 断线重连后自动恢复待处理审批与提问；消息渲染按消息节点增量更新，流式输出不卡顿；本地打包 `markdown-it` 与 `highlight.js` 支持表格、任务列表、代码块高亮与 diff 逐行着色
 - **消息级操作**：悬停消息可一键复制、把提问内容填回输入框重发，或带确认地回滚到该消息
 - **快捷键自定义**：设置 → 快捷键可点击录制新建会话、设置、搜索、文件树、变更等组合键
-- **诊断页**：后端启动失败时展示错误、安装建议、启动命令与日志尾部，支持一键重试
+- **字体同步**：设置中的界面字体 / 代码字体持久化到 `settings.json`，并同步覆盖官方界面的字体变量
+- **诊断页**：后端启动失败时展示具体错误、针对性提示、平台安装建议、启动命令、日志尾部、原生崩溃日志与前端错误记录，支持一键重试与清除错误
 
 ## 目录结构
 
@@ -47,7 +48,7 @@ deveco-desktop/
 │   ├── capabilities/     # Tauri 权限配置
 │   ├── custom-ui.css     # 注入到官方界面的外观层
 │   └── tauri.conf.json
-└── .github/workflows/build.yml  # CI：质量门禁 + 四平台构建
+└── .github/workflows/build.yml  # CI：质量门禁 + 四平台构建 + tag 触发 Release 草稿
 ```
 
 ## 快速开始
@@ -94,7 +95,7 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
 | macOS / Linux | `~/.config/deveco-code-desktop/` |
 | Windows | `%APPDATA%\DevEco Code\` |
 
-其中 `settings.json` 保存界面模式、端口、窗口几何；`backend.log` 是后端输出日志。
+其中 `settings.json` 保存界面模式、端口、窗口几何与字体偏好；`backend.log` 是后端输出日志，`crash.log` 记录 Rust 原生层 panic。
 
 ## 开发与检查
 
@@ -106,6 +107,15 @@ cargo test --all
 ```
 
 CI（`.github/workflows/build.yml`）会在四平台构建前先跑上述质量门禁。
+
+## 发布
+
+```bash
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+打 `v*` 标签后，CI 会构建四个平台的安装包，汇总为带 target 前缀的文件并生成 `SHA256SUMS`，再创建一个 GitHub Release **草稿**（不会自动公开发布），确认无误后在 GitHub 页面发布。
 
 ## 许可证
 

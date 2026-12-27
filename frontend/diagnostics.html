@@ -71,12 +71,23 @@
         <pre class="log" id="log-tail">（暂无日志）</pre>
       </div>
 
+      <div class="panel">
+        <h2>原生崩溃日志</h2>
+        <pre class="log" id="crash-tail">（无崩溃记录）</pre>
+      </div>
+
+      <div class="panel">
+        <h2>前端错误（最近 10 条）</h2>
+        <pre class="log" id="frontend-errors">（无前端错误记录）</pre>
+      </div>
+
       <div class="actions">
         <button class="primary-btn" id="btn-retry">↻ 重试启动服务</button>
         <button class="ghost-btn" id="btn-logs">打开日志目录</button>
         <button class="ghost-btn" id="btn-glass">◈ 液态玻璃界面</button>
         <button class="ghost-btn" id="btn-official" hidden>↗ 打开官方界面</button>
         <button class="ghost-btn" id="btn-theme">◐ 主题</button>
+        <button class="ghost-btn" id="btn-clear-errors">清除前端错误</button>
       </div>
     </div>
   </div>
@@ -90,12 +101,35 @@
       let port = Number(qs.get("port") || 4096);
       let curTheme = localStorage.getItem("deveco-glass-v1:theme") || "dark";
 
+      function esc(s) {
+        return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+      }
+      function recordError(kind, message, source) {
+        try {
+          const key = "deveco-glass-v1:errors";
+          let list = JSON.parse(localStorage.getItem(key) || "[]");
+          if (!Array.isArray(list)) list = [];
+          list.push({ t: Date.now(), kind, message: String(message || "").slice(0, 1000), source: String(source || "").slice(0, 300) });
+          if (list.length > 20) list = list.slice(-20);
+          localStorage.setItem(key, JSON.stringify(list));
+        } catch (_) {}
+      }
+      window.addEventListener("error", (e) =>
+        recordError("error", e.message, (e.filename || "") + ":" + (e.lineno || 0)));
+      window.addEventListener("unhandledrejection", (e) =>
+        recordError("unhandledrejection", e.reason?.message || String(e.reason), location.pathname));
+
       async function invoke(cmd, args = {}) {
         if (!window.__TAURI_INTERNALS__?.invoke) return null;
         return window.__TAURI_INTERNALS__.invoke(cmd, args);
       }
 
-      function advice() {
+      function advice(status) {
+        const hint = status?.backend?.hint;
+        const specific = hint
+          ? '<p class="hint" style="margin:0 0 10px;color:var(--text)">' +
+            esc(hint).replace(/`([^`]+)`/g, '<code class="inline">$1</code>') + '</p>'
+          : "";
         const install = IS_WIN
           ? '在 PowerShell 中运行 <code class="inline">npm i -g @deveco/deveco-code</code>，确认 <code class="inline">deveco --version</code> 可用；若提示找不到命令，检查 <code class="inline">%APPDATA%\\npm</code> 是否在 PATH 中，然后重启本应用。'
           : '在终端运行 <code class="inline">npm i -g @deveco/deveco-code</code>，确认 <code class="inline">deveco --version</code> 可用后点击「重试启动服务」。可通过 <code class="inline">DEVECO_BIN</code> 指定自定义路径，<code class="inline">DEVECO_PORT</code> 指定端口。';
@@ -103,7 +137,7 @@
           ? '<br><br>若窗口空白，请确认已安装 Microsoft Edge WebView2 运行时（Win10 1809+ 建议安装 Evergreen Runtime）。'
           : (IS_MAC ? '<br><br>本应用支持 macOS 11 及以上；首次启动若弹出媒体权限提示，选择「不允许」即可，应用不访问媒体资料库。'
                     : '<br><br>Linux 需安装 WebKitGTK 4.1 与 libsoup 运行时依赖。');
-        return install + webview;
+        return specific + install + webview;
       }
 
       function render(status) {
@@ -121,10 +155,19 @@
         const err = status.backend?.error;
         $("panel-error").hidden = !err;
         $("err-text").textContent = err || "";
-        $("hint-text").innerHTML = advice();
+        $("hint-text").innerHTML = advice(status);
         $("cmd-text").textContent = status.backend?.command || "—";
         $("log-path").textContent = status.backend?.log_path || "—";
         $("log-tail").textContent = status.log_tail || "（暂无日志）";
+        $("crash-tail").textContent = status.crash_tail || "（无崩溃记录）";
+        let errs = [];
+        try { errs = JSON.parse(localStorage.getItem("deveco-glass-v1:errors") || "[]"); } catch (_) {}
+        $("frontend-errors").textContent = Array.isArray(errs) && errs.length
+          ? errs.slice(-10).map((e) => {
+              const t = new Date(e.t).toLocaleString("zh-CN");
+              return `[${t}] ${e.kind}: ${e.message}${e.source ? " (" + e.source + ")" : ""}`;
+            }).join("\n")
+          : "（无前端错误记录）";
         document.querySelector(".sub").textContent = ok
           ? "本地 DevEco 服务运行正常，可直接进入界面。"
           : "后端未能就绪，按下方提示修复后重试。";
@@ -137,6 +180,10 @@
         btn.disabled = true; btn.textContent = "正在启动…";
         try { render(await invoke("restart_backend")); } catch (e) { $("err-text").textContent = String(e); }
         btn.disabled = false; btn.textContent = "↻ 重试启动服务";
+      };
+      $("btn-clear-errors").onclick = () => {
+        try { localStorage.removeItem("deveco-glass-v1:errors"); } catch (_) {}
+        $("frontend-errors").textContent = "（无前端错误记录）";
       };
       $("btn-logs").onclick = () => invoke("open_logs");
       $("btn-glass").onclick = () => invoke("switch_ui", { mode: "glass" });

@@ -244,6 +244,10 @@ pub fn log_path() -> PathBuf {
     platform::config_dir().join("backend.log")
 }
 
+pub fn crash_log_path() -> PathBuf {
+    platform::config_dir().join("crash.log")
+}
+
 pub fn tail_log(path: &Path, max_bytes: usize) -> String {
     let Ok(mut f) = std::fs::File::open(path) else {
         return String::new();
@@ -277,7 +281,9 @@ fn install_hint() -> String {
 }
 
 fn port_hint(port: u16) -> String {
-    format!("端口 {port} 可能被其他程序占用或参数不兼容。可设置环境变量 DEVECO_PORT 换一个端口后重启应用。")
+    format!(
+        "端口 {port} 可能被其他程序占用，或 `deveco serve --port {port}` 参数不兼容。可先在终端手动执行 `deveco serve --port {port}` 查看报错；若确为占用，设置环境变量 `DEVECO_PORT` 换一个端口后重启应用。"
+    )
 }
 
 /// 轻量 HTTP 探测：请求 `/global/health`，只有返回 `{"healthy":true,...}` 才认定是

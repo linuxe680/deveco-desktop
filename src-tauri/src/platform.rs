@@ -264,6 +264,25 @@ fn find_package_bin() -> Option<PathBuf> {
     }
     if let Some(home) = home_dir() {
         roots.push(home.join(".npm-global").join("lib").join("node_modules"));
+        roots.push(
+            home.join(".bun")
+                .join("install")
+                .join("global")
+                .join("node_modules"),
+        );
+        roots.push(
+            home.join(".local")
+                .join("share")
+                .join("pnpm")
+                .join("global")
+                .join("node_modules"),
+        );
+        roots.push(
+            home.join("Library")
+                .join("pnpm")
+                .join("global")
+                .join("node_modules"),
+        );
         if IS_WINDOWS {
             roots.push(
                 home.join("AppData")

@@ -442,6 +442,7 @@
         prefs[input.dataset.font] = input.value.trim();
         savePrefs();
         applyFonts();
+        invokeTauri("set_font_prefs", { uiFont: prefs.uiFont || null, monoFont: prefs.monoFont || null }).catch(() => {});
       };
     });
     applyFonts();

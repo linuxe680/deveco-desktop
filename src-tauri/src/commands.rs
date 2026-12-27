@@ -18,6 +18,7 @@ pub struct DesktopStatus {
     pub port: u16,
     pub backend: BackendStatus,
     pub log_tail: String,
+    pub crash_tail: String,
 }
 
 fn snapshot(app: &AppHandle) -> DesktopStatus {
@@ -30,6 +31,7 @@ fn snapshot(app: &AppHandle) -> DesktopStatus {
         ui_mode: settings.ui_mode,
         port: settings.port,
         log_tail: backend::tail_log(&backend::log_path(), 4000),
+        crash_tail: backend::tail_log(&backend::crash_log_path(), 2000),
         backend,
     }
 }
@@ -135,7 +137,7 @@ pub fn get_log_tail(max_bytes: Option<usize>) -> String {
 pub fn open_official(app: AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let port = state.settings().port;
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/")).map_err(|e| e.to_string())?;
+    let url = Url::parse(&crate::official_url(&state, port)).map_err(|e| e.to_string())?;
     if let Some(window) = app.get_webview_window("main") {
         window.navigate(url).map_err(|e| e.to_string())?;
     }
@@ -151,4 +153,40 @@ pub fn notify(app: AppHandle, title: String, body: String) -> Result<(), String>
         .body(body)
         .show()
         .map_err(|e| e.to_string())
+}
+
+/// 保存字体偏好供官方界面同步，并在当前已停在官方页面时立即生效。
+#[tauri::command]
+pub fn set_font_prefs(
+    ui_font: Option<String>,
+    mono_font: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut s = match state.settings.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        s.set_fonts(ui_font, mono_font);
+    }
+    let s = state.settings();
+    let on_backend = app
+        .get_webview_window("main")
+        .and_then(|w| w.url().ok())
+        .zip(crate::backend_origin(s.port).parse::<Url>().ok())
+        .map(|(cur, backend)| cur.origin() == backend.origin())
+        .unwrap_or(false);
+    if on_backend {
+        if let Some(window) = app.get_webview_window("main") {
+            let ui = serde_json::to_string(&s.ui_font.unwrap_or_default())
+                .unwrap_or_else(|_| "\"\"".into());
+            let mono = serde_json::to_string(&s.mono_font.unwrap_or_default())
+                .unwrap_or_else(|_| "\"\"".into());
+            let _ = window.eval(format!(
+                "window.__devecoApplyFonts&&window.__devecoApplyFonts({ui},{mono})"
+            ));
+        }
+    }
+    Ok(())
 }
