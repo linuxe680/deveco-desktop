@@ -233,3 +233,19 @@ pub fn set_keybindings(keymap: serde_json::Value, app: AppHandle) -> Result<(), 
     }
     Ok(())
 }
+
+/// 仅在 DEVECO_CLIENT_SELFTEST=1 时启用：把真实客户端运行态写入 selftest.json 后退出。
+#[tauri::command]
+pub fn selftest_report(report: serde_json::Value, app: AppHandle) -> Result<(), String> {
+    if std::env::var_os("DEVECO_CLIENT_SELFTEST").is_none() {
+        return Err("selftest is disabled".into());
+    }
+    let path = crate::platform::config_dir().join("selftest.json");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}

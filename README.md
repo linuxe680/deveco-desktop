@@ -53,6 +53,7 @@ deveco-desktop/
 │   ├── custom-ui.css     # 注入到官方界面的外观层
 │   └── tauri.conf.json
 ├── tests/smoke.py              # 前端 Playwright 冒烟测试（全 mock，无需真实后端）
+├── tests/client_selftest.py    # 真实 Tauri 客户端端到端自检
 └── .github/workflows/build.yml  # CI：质量门禁 + 前端测试 + 四平台构建 + tag 触发 Release 草稿
 ```
 
@@ -112,7 +113,13 @@ cargo test --all
 
 # 前端冒烟测试（需 pip install playwright && playwright install chromium）
 cd .. && python3 tests/smoke.py
+
+# 真实客户端端到端自检（需先打包，且本机 deveco 后端可用）
+cargo tauri build --bundles app
+cd .. && python3 tests/client_selftest.py
 ```
+
+`client_selftest.py` 会启动打包后的 `.app`，通过 `DEVECO_CLIENT_SELFTEST=1` 采集真实窗口 URL、DOM、IPC 状态与后端健康度，写入 `selftest.json` 后自动退出；它能捕获 mock 测试覆盖不到的 Tauri 权限与运行时问题。
 
 CI（`.github/workflows/build.yml`）会在四平台构建前先跑上述 Rust 质量门禁与前端冒烟测试。
 

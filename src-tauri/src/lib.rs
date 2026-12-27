@@ -493,6 +493,34 @@ fn install_panic_hook() {
     }));
 }
 
+/// 真实客户端自检脚本：仅在 DEVECO_CLIENT_SELFTEST=1 时注入，
+/// 采集窗口 URL、DOM、IPC 状态与真实后端健康度后写 selftest.json 并退出。
+fn selftest_js() -> String {
+    r#"(function(){
+  var errors=[];
+  window.addEventListener("error",function(e){errors.push(String(e.message||"error"));});
+  window.addEventListener("unhandledrejection",function(e){errors.push(String(e.reason&&e.reason.message||e.reason));});
+  setTimeout(async function(){
+    var report={
+      url:location.href,
+      title:document.title,
+      errors:errors,
+      hasPrompt:!!document.getElementById("prompt"),
+      hasSessionList:!!document.getElementById("session-list"),
+      hasSettings:!!document.getElementById("btn-settings")
+    };
+    try{
+      var st=await window.__TAURI_INTERNALS__.invoke("get_status");
+      report.status={ok:st.backend&&st.backend.ok,port:st.port,uiMode:st.ui_mode,version:st.version};
+      var r=await fetch("http://127.0.0.1:"+st.port+"/global/health");
+      report.health=await r.json();
+    }catch(e){report.error=String(e);}
+    try{await window.__TAURI_INTERNALS__.invoke("selftest_report",{report:report});}catch(e){}
+  },2500);
+})();"#
+        .to_string()
+}
+
 pub fn run() {
     install_panic_hook();
     let settings = Settings::load();
@@ -533,6 +561,7 @@ pub fn run() {
             commands::notify,
             commands::set_font_prefs,
             commands::set_keybindings,
+            commands::selftest_report,
         ])
         .setup(move |app| {
             platform::install_terminate_handler();
@@ -541,8 +570,9 @@ pub fn run() {
 
             // 先建窗再启动后端：窗口立刻可见，后端就绪后由后台线程通知/导航，
             // 避免冷启动时最长 45 秒没有任何界面反馈。
+            let active_port = app.state::<AppState>().active_port();
             let initial_app_page = if mode == "glass" {
-                format!("glass.html?port={p}&theme={}", settings.theme)
+                format!("glass.html?port={active_port}&theme={}", settings.theme)
             } else {
                 "index.html".to_string()
             };
@@ -573,6 +603,10 @@ pub fn run() {
                         *guard = Some(origin);
                     }
                 }
+            }
+
+            if std::env::var_os("DEVECO_CLIENT_SELFTEST").is_some() {
+                let _ = window.eval(selftest_js());
             }
 
             let menu = build_menu(&*app, &mode)?;
