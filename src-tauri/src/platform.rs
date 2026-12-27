@@ -426,6 +426,11 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
 // 进程树终止
 // ---------------------------------------------------------------------------
 
+/// 与 tauri-plugin-single-instance 在 macOS 上的 socket 路径保持一致：
+/// `/tmp/{identifier.replace(['.', '-'], "_")}_si.sock`
+#[cfg(target_os = "macos")]
+const SINGLE_INSTANCE_SOCKET: &[u8] = b"/tmp/com_godlims_deveco_code_desktop_si.sock\0";
+
 /// Unix 信号清理：收到 SIGTERM/SIGINT/SIGHUP 时先杀掉后端进程组再退出，
 /// 防止应用被终端或系统终止后留下孤儿 deveco 服务。
 #[cfg(unix)]
@@ -440,6 +445,12 @@ mod signal_guard {
             unsafe {
                 libc::killpg(pgid, libc::SIGTERM);
             }
+        }
+        // 信号处理器直接 _exit，跳过 Tauri 的 cleanup_before_exit；
+        // 这里同步清理单实例 socket 文件，避免残留（unlink 是 async-signal-safe）。
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::unlink(super::SINGLE_INSTANCE_SOCKET.as_ptr() as *const libc::c_char);
         }
         unsafe { libc::_exit(0) };
     }
@@ -556,5 +567,16 @@ mod tests {
             "/__no_such_deveco__"
         };
         assert!(resolve_backend_command(4096, Some(missing)).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn single_instance_socket_matches_identifier() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tauri.conf.json");
+        let conf = std::fs::read_to_string(path).expect("read tauri.conf.json");
+        let json: serde_json::Value = serde_json::from_str(&conf).expect("valid tauri.conf.json");
+        let identifier = json["identifier"].as_str().expect("identifier");
+        let expected = format!("/tmp/{}_si.sock\0", identifier.replace(['.', '-'], "_"));
+        assert_eq!(SINGLE_INSTANCE_SOCKET, expected.as_bytes());
     }
 }

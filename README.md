@@ -54,6 +54,7 @@ deveco-desktop/
 │   └── tauri.conf.json
 ├── tests/smoke.py              # 前端 Playwright 冒烟测试（全 mock，无需真实后端）
 ├── tests/client_selftest.py    # 真实 Tauri 客户端端到端自检
+├── tests/single_instance.py    # macOS 单实例唯一性压力测试
 └── .github/workflows/build.yml  # CI：质量门禁 + 前端测试 + 四平台构建 + tag 触发 Release 草稿
 ```
 
@@ -111,12 +112,16 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all
 
-# 前端冒烟测试（需 pip install playwright && playwright install chromium）
-cd .. && python3 tests/smoke.py
-
-# 真实客户端端到端自检（需先打包，且本机 deveco 后端可用）
+# 打包真实客户端
 cargo tauri build --bundles app
-cd .. && python3 tests/client_selftest.py
+
+cd ..
+# 前端冒烟测试（需 pip install playwright && playwright install chromium）
+python3 tests/smoke.py
+# 真实客户端端到端自检（需本机 deveco 后端可用）
+python3 tests/client_selftest.py
+# macOS 单实例唯一性压力测试
+python3 tests/single_instance.py
 ```
 
 `client_selftest.py` 会启动打包后的 `.app`，通过 `DEVECO_CLIENT_SELFTEST=1` 采集真实窗口 URL、DOM、IPC 状态与后端健康度，写入 `selftest.json` 后自动退出；它能捕获 mock 测试覆盖不到的 Tauri 权限与运行时问题。
