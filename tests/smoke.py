@@ -55,9 +55,11 @@ window.__TAURI_INTERNALS__ = {
   invoke: async (cmd, args) => {
     window.__invokes.push({cmd, args});
     if (cmd === "get_status") return %s;
+    if (cmd === "get_log_tail") return 'timestamp=... level=ERROR message="Failed to fetch models.dev"';
     return null;
   }
 };
+window.__DEVECO_SLOW_AFTER_MS = 50;
 localStorage.setItem("deveco-glass-v1:state", JSON.stringify({
   directory: "/tmp/demo", activeSession: "ses-active", workspaces: ["/tmp/demo"]
 }));
@@ -377,6 +379,39 @@ def test_huawei_auth(page):
     p.close()
 
 
+def test_slow_hint_and_log_tail(context):
+    print("[slow hint & server log tail]")
+    p = context.new_page()
+    p.add_init_script(INIT_JS)
+    install_routes(p)
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(300)
+
+    p.fill("#prompt", "请只回复两个字：通过")
+    p.click("#btn-send")
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"session.status", properties:{sessionID:"ses-active", status:{type:"busy"}}})})')
+    p.wait_for_timeout(650)
+    check(p.locator("#slow-hint").is_visible(), "慢响应时显示等待上游提示")
+    check("已等待" in p.inner_text("#slow-hint-text"), "提示包含已等待秒数")
+    check(p.locator("#btn-slow-logs").is_visible(), "提示提供查看日志入口")
+
+    p.click("#btn-slow-logs")
+    p.wait_for_timeout(250)
+    check(p.inner_text("#settings-tab-title") == "服务器", "点击日志入口跳转服务器设置页")
+    check("Failed to fetch models.dev" in p.inner_text("#sv2-log-tail"), "服务器页展示后端日志尾部")
+    before = p.evaluate('window.__invokes.filter(x => x.cmd === "get_log_tail").length')
+    p.click('[data-act="refresh-logs"]')
+    p.wait_for_timeout(200)
+    after = p.evaluate('window.__invokes.filter(x => x.cmd === "get_log_tail").length')
+    check(after > before, "刷新日志按钮重新调用 get_log_tail")
+
+    p.evaluate('window.__devecoCloseSettings && window.__devecoCloseSettings()')
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"session.status", properties:{sessionID:"ses-active", status:{type:"idle"}}})})')
+    p.wait_for_timeout(150)
+    check(not p.locator("#slow-hint").is_visible(), "会话恢复 idle 后隐藏慢响应提示")
+    p.close()
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -391,6 +426,7 @@ def main():
             test_memory_pagination(page)
             test_regressions(page)
             test_huawei_auth(page)
+            test_slow_hint_and_log_tail(context)
             check(not errors, f"无 JS 运行时异常（实际: {errors}）")
         finally:
             browser.close()

@@ -30,11 +30,17 @@ DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前�
 - **附件发送**：支持拖拽、粘贴截图或选择文件作为附件发送（单文件上限 10MB、最多 5 个），图片附件内联预览
 - **字体同步**：设置中的界面字体 / 代码字体持久化到 `settings.json`，并同步覆盖官方界面的字体变量
 - **诊断页**：后端启动失败时展示具体错误、针对性提示、平台安装建议、启动命令、日志尾部、原生崩溃日志与前端错误记录，支持一键重试与清除错误
+- **HUAWEI ID 登录**：设置 → 提供商 → 华为账号，支持拉起浏览器 OAuth 授权、登录状态显示、取消与退出
+- **慢响应可观测**：上游模型超过 8 秒未返回首字时显示等待时长与日志入口；设置 → 服务器可直接查看后端日志尾部、刷新并定位上游错误
+- **安全策略**：显式 CSP 白名单，仅放行本地静态资源、loopback 后端、IPC 与上游模型 HTTPS 连接
 
 ## 目录结构
 
 ```
 deveco-desktop/
+├── LICENSE                     # MIT 许可证
+├── THIRD_PARTY_NOTICES.md      # 随包前端库的第三方许可声明
+├── CHANGELOG.md                # 更新日志
 ├── build.sh / build.ps1        # macOS/Linux 与 Windows 构建脚本
 ├── frontend/                   # 静态前端（无构建步骤）
 │   ├── glass.html / glass.css / glass.js        # 液态玻璃界面
@@ -120,23 +126,39 @@ cd ..
 python3 tests/smoke.py
 # 真实客户端端到端自检（含真实对话框对话，需本机 deveco 后端可用）
 python3 tests/client_selftest.py --prompt "请只回复两个字：通过"
+# CI 桌面壳自检：不要求真实后端，验证窗口 / IPC / CSP / 权限
+python3 tests/client_selftest.py --no-backend
 # macOS 单实例唯一性压力测试
 python3 tests/single_instance.py
 ```
 
-`client_selftest.py` 会启动打包后的 `.app`，通过 `DEVECO_CLIENT_SELFTEST=1` 采集真实窗口 URL、DOM、IPC 状态与后端健康度；传入 `--prompt` 时还会先点「新建会话」，在真实输入框发送并等待 SSE 渲染出回复。它只清理自己新建的测试会话，并回收本进程启动的后端，退出后写 `selftest.json`；能捕获 mock 测试覆盖不到的 Tauri 权限与运行时问题。
+`client_selftest.py` 会启动打包后的 `.app`，通过 `DEVECO_CLIENT_SELFTEST=1` 采集真实窗口 URL、DOM、IPC 状态、CSP 违规与后端健康度；传入 `--prompt` 时还会先点「新建会话」，在真实输入框发送并等待 SSE 渲染出回复，上游模型波动时自动重试（默认 `--retries 2`，CI 可用 `--allow-slow` 放行超时）。它只清理自己新建的测试会话，并回收本进程启动的后端，退出后写 `selftest.json`；能捕获 mock 测试覆盖不到的 Tauri 权限、CSP 与运行时问题。
 
 CI（`.github/workflows/build.yml`）会在四平台构建前先跑上述 Rust 质量门禁与前端冒烟测试。
 
 ## 发布
 
 ```bash
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 打 `v*` 标签后，CI 会构建四个平台的安装包，汇总为带 target 前缀的文件并生成 `SHA256SUMS`，再创建一个 GitHub Release **草稿**（不会自动公开发布），确认无误后在 GitHub 页面发布。
 
+### 签名与自动更新（可选）
+
+CI 通过 GitHub Actions Secrets 透传 Tauri 原生签名环境变量，**未配置时自动跳过签名与公证**，不影响未签名构建与 Release 草稿：
+
+| Secret | 用途 |
+| --- | --- |
+| `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` | macOS Developer ID 代码签名（base64 `.p12`） |
+| `APPLE_API_KEY` / `APPLE_API_ISSUER` / `APPLE_API_KEY_P8` | App Store Connect API 公证（`APPLE_API_KEY_P8` 为 base64 `.p8` 私钥） |
+| `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` | 公证的另一种认证方式（与 API Key 二选一） |
+| `WINDOWS_SIGNING_CERTIFICATE` / `WINDOWS_SIGNING_PASSWORD` | Windows `.pfx` 代码签名（base64） |
+| `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Tauri 更新包签名，配置后产物附带 `.sig` 并进入 Release 草稿 |
+
+启用自动更新还需在 `Cargo.toml` 引入 `tauri-plugin-updater`、在 `tauri.conf.json` 配置 `plugins.updater.endpoints` 并部署更新清单；当前仅完成签名与 `.sig` 产物预留。
+
 ## 许可证
 
-暂未指定。
+本项目采用 [MIT](LICENSE) 许可证。随包分发的前端库许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

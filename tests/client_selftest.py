@@ -3,6 +3,12 @@
 
 启动打包后的客户端（或 debug 二进制），注入 DEVECO_CLIENT_SELFTEST=1，
 等待应用把窗口 URL、DOM、IPC 状态与真实后端健康度写入 selftest.json 后退出。
+
+--no-backend   不要求真实后端健康，用于无 deveco 命令的 CI 环境验证桌面壳、
+               权限、CSP 与 IPC；后端不可用时诊断页也会正常采集报告。
+--prompt       通过真实对话框发送这条消息并等待回复。
+--retries      对话受上游模型波动影响时的最大尝试次数（默认 2）。
+--allow-slow   上游模型超时时仅告警不判失败（基础检查仍必须全部通过）。
 """
 
 import argparse
@@ -25,6 +31,8 @@ CANDIDATES = [
     ROOT / "src-tauri/target/release/deveco-code-desktop",
     ROOT / "src-tauri/target/debug/deveco-code-desktop",
 ]
+
+DIALOG_CHECKS = {"对话框点击发送", "用户消息已渲染", "收到 assistant 回复"}
 
 
 def find_client() -> Path:
@@ -79,12 +87,7 @@ def cleanup_session(port: int, sid: str) -> None:
         print(f"清理测试会话失败（{sid}）: {e}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="真实 Tauri 客户端端到端自检")
-    parser.add_argument("--prompt", help="通过真实对话框发送这条消息并等待回复")
-    args = parser.parse_args()
-
-    client = find_client()
+def run_once(client: Path, args, attempt: int) -> tuple[dict, list[str], bool, float]:
     release_single_instance_lock()
     if REPORT.exists():
         REPORT.unlink()
@@ -93,8 +96,10 @@ def main() -> None:
     env["DEVECO_CLIENT_SELFTEST"] = "1"
     if args.prompt:
         env["DEVECO_CLIENT_SELFTEST_PROMPT"] = args.prompt
+    if args.no_backend:
+        env["DEVECO_CLIENT_SELFTEST_NO_BACKEND"] = "1"
     timeout = 35 + (90 if args.prompt else 0)
-    print(f"启动真实客户端: {client}")
+    print(f"启动真实客户端（第 {attempt} 次）: {client}")
     started = time.time()
     try:
         proc = subprocess.run(
@@ -106,45 +111,90 @@ def main() -> None:
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise SystemExit(f"客户端自检超时（{timeout} 秒）")
+        return {}, ["客户端自检超时"], False, timeout
 
     elapsed = time.time() - started
     if not REPORT.is_file():
         print(proc.stdout[-2000:])
-        raise SystemExit(f"客户端未写出 selftest.json（exit={proc.returncode}, {elapsed:.1f}s）")
+        return {}, [f"客户端未写出 selftest.json（exit={proc.returncode}, {elapsed:.1f}s）"], False, elapsed
 
     report = json.loads(REPORT.read_text(encoding="utf-8"))
     print("自检报告:", json.dumps(report, ensure_ascii=False, indent=2))
+    errors = report.get("errors") or []
+    csp_errors = [e for e in errors if isinstance(e, str) and e.startswith("CSP:")]
+    status = report.get("status") or {}
+    dialog = report.get("dialog") or {}
 
-    checks = [
-        ("窗口加载玻璃界面", "glass.html" in report.get("url", "")),
-        ("输入框已渲染", bool(report.get("hasPrompt"))),
-        ("会话列表已渲染", bool(report.get("hasSessionList"))),
-        ("设置入口已渲染", bool(report.get("hasSettings"))),
-        ("无前端运行时错误", not report.get("errors") and not report.get("error")),
-        ("get_status IPC 成功", bool(report.get("status", {}).get("ok"))),
-        ("真实后端健康", bool(report.get("health", {}).get("healthy"))),
-    ]
-    dialog = report.get("dialog")
-    if args.prompt:
-        checks += [
-            ("对话框点击发送", bool(dialog and dialog.get("sent"))),
-            ("用户消息已渲染", bool(dialog and dialog.get("userMessages", 0) >= 1)),
-            ("收到 assistant 回复", bool(dialog and dialog.get("replyText") and not dialog.get("timeout"))),
+    if args.no_backend:
+        checks = [
+            ("客户端窗口已加载", bool(report.get("url"))),
+            ("get_status IPC 成功", "port" in status),
+            ("无前端运行时错误", not errors and not report.get("error")),
+            ("无 CSP 违规", not csp_errors),
         ]
+    else:
+        checks = [
+            ("窗口加载玻璃界面", "glass.html" in report.get("url", "")),
+            ("输入框已渲染", bool(report.get("hasPrompt"))),
+            ("会话列表已渲染", bool(report.get("hasSessionList"))),
+            ("设置入口已渲染", bool(report.get("hasSettings"))),
+            ("无前端运行时错误", not errors and not report.get("error")),
+            ("无 CSP 违规", not csp_errors),
+            ("get_status IPC 成功", bool(status.get("ok"))),
+            ("真实后端健康", bool((report.get("health") or {}).get("healthy"))),
+        ]
+        if args.prompt:
+            checks += [
+                ("对话框点击发送", bool(dialog.get("sent"))),
+                ("用户消息已渲染", bool(dialog.get("userMessages", 0) >= 1)),
+                ("收到 assistant 回复", bool(dialog.get("replyText") and not dialog.get("timeout"))),
+            ]
+
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(f"  [{'OK' if ok else 'FAIL'}] {name}")
-    if dialog and dialog.get("sessionID"):
+    if dialog.get("sessionID"):
         if dialog["sessionID"] == dialog.get("previousSessionID"):
             print("跳过清理：未创建独立测试会话，避免误删用户数据")
         elif not dialog.get("cleaned"):
-            cleanup_session(report.get("status", {}).get("port", 4096), dialog["sessionID"])
+            cleanup_session(status.get("port", 4096), dialog["sessionID"])
         else:
             print(f"测试会话已在客户端内清理: {dialog['sessionID']}")
-    if failed:
-        raise SystemExit(f"客户端自检失败: {', '.join(failed)}")
-    print(f"\n真实客户端自检全部通过（{elapsed:.1f}s）")
+    return report, failed, bool(errors), elapsed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="真实 Tauri 客户端端到端自检")
+    parser.add_argument("--prompt", help="通过真实对话框发送这条消息并等待回复")
+    parser.add_argument("--no-backend", action="store_true", help="不要求真实后端健康（CI 桌面壳自检）")
+    parser.add_argument("--retries", type=int, default=2, help="对话失败时的最大尝试次数（默认 2）")
+    parser.add_argument("--allow-slow", action="store_true", help="上游模型超时仅告警不判失败")
+    args = parser.parse_args()
+    if args.prompt and args.no_backend:
+        parser.error("--prompt 与 --no-backend 不能同时使用")
+    if args.retries < 1:
+        parser.error("--retries 必须 >= 1")
+
+    client = find_client()
+    attempts = args.retries if args.prompt else 1
+    last_failed = []
+    for attempt in range(1, attempts + 1):
+        _, last_failed, has_errors, elapsed = run_once(client, args, attempt)
+        if not last_failed:
+            print(f"\n真实客户端自检全部通过（{elapsed:.1f}s）")
+            return
+        if args.allow_slow and all(name in DIALOG_CHECKS for name in last_failed) and not has_errors:
+            print(f"\n真实客户端基础检查通过；上游模型响应超时（已按 --allow-slow 放行，{elapsed:.1f}s）")
+            return
+        retryable = (
+            attempt < attempts
+            and args.prompt
+            and all(name in DIALOG_CHECKS for name in last_failed)
+            and not has_errors
+        )
+        if retryable:
+            print(f"上游模型波动导致对话超时，准备重试（{attempt}/{attempts}）…\n")
+    raise SystemExit(f"客户端自检失败: {', '.join(last_failed)}")
 
 
 if __name__ == "__main__":

@@ -82,6 +82,12 @@
 
       <div class="progress-bar" id="session-progress" hidden aria-hidden="true"><i></i></div>
 
+      <div class="slow-hint" id="slow-hint" hidden>
+        <span class="slow-hint-dot" aria-hidden="true"></span>
+        <span id="slow-hint-text">模型服务响应较慢，正在等待上游返回…</span>
+        <button type="button" id="btn-slow-logs">查看后端日志</button>
+      </div>
+
       <div class="thread-scroll" id="thread-scroll">
         <div class="thread-inner" id="thread"></div>
       </div>

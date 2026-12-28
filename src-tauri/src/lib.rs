@@ -521,6 +521,7 @@ fn selftest_js(prompt: Option<&str>) -> String {
   var errors=[];
   window.addEventListener("error",function(e){errors.push(String(e.message||"error"));});
   window.addEventListener("unhandledrejection",function(e){errors.push(String(e.reason&&e.reason.message||e.reason));});
+  window.addEventListener("securitypolicyviolation",function(e){errors.push("CSP: "+e.violatedDirective+" "+e.blockedURI);});
   setTimeout(async function(){
     var report={
       url:location.href,
@@ -533,8 +534,10 @@ fn selftest_js(prompt: Option<&str>) -> String {
     try{
       var st=await window.__TAURI_INTERNALS__.invoke("get_status");
       report.status={ok:st.backend&&st.backend.ok,port:st.port,uiMode:st.ui_mode,version:st.version};
-      var r=await fetch("http://127.0.0.1:"+st.port+"/global/health");
-      report.health=await r.json();
+      try{
+        var r=await fetch("http://127.0.0.1:"+st.port+"/global/health");
+        report.health=await r.json();
+      }catch(e){report.health={healthy:false,error:String(e)};}
     }catch(e){report.error=String(e);}
     if(PROMPT){
       var start=Date.now();
@@ -635,6 +638,13 @@ pub fn run() {
         settings.mono_font.as_deref(),
         settings.keymap.as_ref().unwrap_or(&empty_keymap),
     );
+    // 自检脚本随 init_script 注入：即使后端不可用、页面导航到诊断页也能采集报告
+    let script = if std::env::var_os("DEVECO_CLIENT_SELFTEST").is_some() {
+        let prompt = std::env::var("DEVECO_CLIENT_SELFTEST_PROMPT").ok();
+        format!("{script}\n{}", selftest_js(prompt.as_deref()))
+    } else {
+        script
+    };
 
     tauri::Builder::default()
         // 单实例必须最先注册：重复启动时聚焦已有窗口，不再起第二个后端
@@ -701,11 +711,6 @@ pub fn run() {
                         *guard = Some(origin);
                     }
                 }
-            }
-
-            if std::env::var_os("DEVECO_CLIENT_SELFTEST").is_some() {
-                let prompt = std::env::var("DEVECO_CLIENT_SELFTEST_PROMPT").ok();
-                let _ = window.eval(selftest_js(prompt.as_deref()));
             }
 
             let menu = build_menu(&*app, &mode)?;

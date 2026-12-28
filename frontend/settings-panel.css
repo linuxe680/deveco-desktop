@@ -934,6 +934,12 @@ html[data-theme="light"] .settings-drawer .settings-nav { background: rgba(255,2
 }
 .settings-drawer b { font-weight: 600; }
 .settings-drawer .sv2-scroll-y { max-height: 320px; overflow-y: auto; }
+.settings-drawer .sv2-log-tail {
+  max-height: 220px; overflow: auto; margin: 0; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid var(--side-border); background: var(--inset-bg);
+  font: 11.5px/1.6 var(--font-mono); color: var(--text-dim);
+  white-space: pre-wrap; word-break: break-word;
+}
 
 @media (max-width: 760px) {
   .settings-drawer .settings-nav { width: 172px; flex-basis: 172px; }

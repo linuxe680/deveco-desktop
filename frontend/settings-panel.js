@@ -350,6 +350,27 @@
   }
 
   /* ---------- 服务器 ---------- */
+  let logTailText = "";
+  let logTailLoaded = false;
+  let logTailLoading = false;
+  async function refreshLogTail() {
+    if (logTailLoading) return;
+    logTailLoading = true;
+    try {
+      const t = await invokeTauri("get_log_tail", { maxBytes: 8000 });
+      if (typeof t === "string") logTailText = t;
+      else if (backend.desktop?.log_tail) logTailText = backend.desktop.log_tail;
+    } catch (_) {}
+    logTailLoading = false;
+    logTailLoaded = true;
+    if (isOpen() && currentTab === "servers") {
+      const pre = $("sv2-log-tail");
+      if (pre) {
+        pre.textContent = logTailText || "暂无日志输出";
+        pre.scrollTop = pre.scrollHeight;
+      }
+    }
+  }
   function renderServers() {
     const h = backend.health || {};
     const ok = h.healthy !== false;
@@ -374,6 +395,14 @@
         `)}
         ${section("当前工作区", `
           ${row("项目目录", `<code>${esc(stateDirectory())}</code>`, `<span class="sv2-tag">${esc(h.version ? "v" + h.version : "已连接")}</span>`)}
+        `)}
+        ${section("后端日志尾部", `
+          <pre class="sv2-log-tail" id="sv2-log-tail">${esc(logTailText || "加载中…")}</pre>
+          <div class="sv2-form-actions" style="padding:6px 0 4px">
+            <button class="sv2-btn sm" data-act="refresh-logs">刷新日志</button>
+            <button class="sv2-btn sm" data-act="logs">打开日志文件</button>
+          </div>
+          <p class="sv2-hint">上游模型服务出错（如 <code>Failed to fetch models.dev</code>）会在此显示，便于判断等待原因。</p>
         `)}
         <p class="sv2-hint">启动桌面客户端时自动复用或拉起 <code>deveco serve --port ${PORT}</code>，退出时按进程树清理。</p>
       </div>`;
@@ -596,6 +625,7 @@
             await invokeTauri("restart_backend");
             setTimeout(() => refreshBackend().then(() => { if (isOpen() && !kbdCapture) render(); }).catch(() => {}), 2500);
           } else if (act === "logs") await invokeTauri("open_logs");
+          else if (act === "refresh-logs") { logTailLoaded = false; await refreshLogTail(); }
           else if (act === "diagnostics") {
             close();
             const q = new URLSearchParams({ port: String(PORT), theme: document.documentElement.dataset.theme || "dark" });
@@ -607,6 +637,7 @@
     }
     if (currentTab === "providers") bindProviders();
     if (currentTab === "models") bindModels();
+    if (currentTab === "servers" && !logTailLoaded) refreshLogTail();
   }
 
   function applyFonts() {

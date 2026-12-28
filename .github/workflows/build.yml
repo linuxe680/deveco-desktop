@@ -80,6 +80,20 @@ jobs:
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # 以下密钥均为可选：未配置时 Tauri 自动跳过签名/公证，构建出未签名包
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      WINDOWS_SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}
+      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
 
     steps:
       - uses: actions/checkout@v4
@@ -108,9 +122,35 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
+      - name: 准备 Apple 公证密钥（可选）
+        if: runner.os == 'macOS' && env.APPLE_API_KEY_P8 != '' && env.APPLE_API_KEY != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          echo "$APPLE_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY}.p8" >> "$GITHUB_ENV"
+
       - name: Build bundle
         working-directory: src-tauri
         run: cargo tauri build --target ${{ matrix.target }} --bundles all
+
+      - name: 对 Windows 安装包代码签名（可选）
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'deveco-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERTIFICATE))
+          $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PASSWORD -AsPlainText -Force
+          Import-PfxCertificate -FilePath $pfx -CertStoreLocation 'Cert:\CurrentUser\My' -Password $password | Out-Null
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) { throw '未找到 signtool.exe，请确认 Windows SDK 已安装' }
+          $bundleDir = "src-tauri/target/${{ matrix.target }}/release/bundle"
+          Get-ChildItem -Path $bundleDir -Recurse -Include *.msi,*.exe | ForEach-Object {
+            & $signtool sign /f $pfx /p $env:WINDOWS_SIGNING_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+          }
+
+      - name: 客户端基础自检 · 桌面壳 / CSP / IPC
+        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
+        run: python3 tests/client_selftest.py --no-backend
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -141,7 +181,8 @@ jobs:
             cp "$f" "release/${target}-$(basename "$f")"
           done < <(find artifacts -type f \( \
             -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
-            -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \) -print0)
+            -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \
+            -o -name '*.sig' \) -print0)
           cd release
           shasum -a 256 * > SHA256SUMS
           cat SHA256SUMS

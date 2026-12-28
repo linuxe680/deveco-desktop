@@ -81,6 +81,7 @@
     workspace: $("workspace-select"), search: $("session-search"), searchWrap: $("search-wrap"), sessionList: $("session-list"),
     crumbDir: $("crumb-dir"), crumbTitle: $("crumb-title"), statusPill: $("status-pill"),
     threadScroll: $("thread-scroll"), thread: $("thread"),
+    slowHint: $("slow-hint"), slowHintText: $("slow-hint-text"), btnSlowLogs: $("btn-slow-logs"),
     prompt: $("prompt"), send: $("btn-send"), sendIcon: $("send-icon"),
     agent: $("agent-select"), model: $("model-select"),
     health: $("health"), inspector: $("inspector"), inspectorBody: $("inspector-body"),
@@ -116,6 +117,7 @@
     sse: null,
     renderQueued: false,
     autoScroll: true,
+    slowBySession: new Map(),  // sessionID -> 发送时刻，用于慢响应提示
     messagesLoadSeq: 0,
     diffLoadSeq: 0,
     theme: localStorage.getItem(LS + ":theme") || "dark",
@@ -239,10 +241,34 @@
   }
 
   // ---------- 渲染 ----------
+  const SLOW_AFTER_MS = Number(window.__DEVECO_SLOW_AFTER_MS) > 0 ? Number(window.__DEVECO_SLOW_AFTER_MS) : 8000;
+  function updateSlowHint() {
+    if (!el.slowHint) return;
+    const sid = state.activeSession;
+    const status = sid ? state.status.get(sid)?.type : "";
+    const busy = status === "busy" || status === "retry";
+    const started = sid ? state.slowBySession.get(sid) : 0;
+    const elapsed = started ? Date.now() - started : 0;
+    let hasProgress = false;
+    if (sid) {
+      for (const info of state.messages.values()) {
+        if (info.sessionID !== sid || info.role !== "assistant") continue;
+        const parts = state.parts.get(info.id);
+        if (parts && parts.size) { hasProgress = true; break; }
+      }
+    }
+    const show = !!sid && busy && !hasProgress && elapsed >= SLOW_AFTER_MS;
+    el.slowHint.hidden = !show;
+    if (show) {
+      el.slowHintText.textContent =
+        `模型服务响应较慢 · 已等待 ${Math.floor(elapsed / 1000)} 秒，正在等待上游返回…`;
+    }
+  }
+
   function queueRender() {
     if (state.renderQueued) return;
     state.renderQueued = true;
-    requestAnimationFrame(() => { state.renderQueued = false; renderThread(); });
+    requestAnimationFrame(() => { state.renderQueued = false; renderThread(); updateSlowHint(); });
   }
 
   function renderWorkspaces() {
@@ -1118,20 +1144,21 @@
         case "session.status":
           if (!sid) break;
           state.status.set(sid, p.status || { type: "idle" });
-          renderSessions(); updateSendButton(); queueRender(); break;
+          renderSessions(); updateSendButton(); updateSlowHint(); queueRender(); break;
         case "session.idle": {
           const wasBusy = isBusy(sid);
           state.status.set(sid, { type: "idle" });
           renderSessions(); updateSendButton();
           if (wasBusy && prefs.notifyAgent) notifyDesktop("DevEco Code", "任务已完成");
           if (sid === state.activeSession) { loadMessages(sid); loadDiff(); }
+          updateSlowHint();
           break;
         }
         case "session.error": {
           const msg = p.error?.message || "未知错误";
           toast("会话出错：" + msg);
           if (prefs.notifyErrors) notifyDesktop("DevEco Code · 会话出错", msg);
-          state.status.set(sid, { type: "idle" }); updateSendButton(); break;
+          state.status.set(sid, { type: "idle" }); updateSendButton(); updateSlowHint(); break;
         }
         case "permission.asked":
         case "permission.v2.asked":
@@ -1264,6 +1291,7 @@
       state.attachments = [];
       renderAttachments();
       state.status.set(sid, { type: "busy" });
+      state.slowBySession.set(sid, Date.now());
       updateSendButton(); queueRender();
     } catch (e) {
       el.prompt.value = text; autoGrow();
@@ -1373,6 +1401,8 @@
     el.health.onclick = () => { if (!el.health.classList.contains("ok")) restartBackend(); else loadBootstrap(); };
 
     el.send.onclick = send;
+    if (el.btnSlowLogs) el.btnSlowLogs.onclick = () => window.__devecoOpenSettings?.("servers");
+    setInterval(updateSlowHint, 500);
     $("btn-attach").onclick = () => $("file-input").click();
     $("file-input").onchange = (e) => { addAttachments(e.target.files); e.target.value = ""; };
     const composer = $("composer");
