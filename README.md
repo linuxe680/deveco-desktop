@@ -32,6 +32,12 @@ DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前�
 - **诊断页**：后端启动失败时展示具体错误、针对性提示、平台安装建议、启动命令、日志尾部、原生崩溃日志与前端错误记录，支持一键重试与清除错误
 - **HUAWEI ID 登录**：设置 → 提供商 → 华为账号，支持拉起浏览器 OAuth 授权、登录状态显示、取消与退出
 - **慢响应可观测**：上游模型超过 8 秒未返回首字时显示等待时长与日志入口；设置 → 服务器可直接查看后端日志尾部、刷新并定位上游错误
+- **账号态闭环**：顶栏显示 HUAWEI ID 登录徽章，点击直达登录/账号管理，登录态变更同步刷新并定期与后端校准
+- **会话管理**：会话列表支持按目录筛选、本地置顶、重命名（`PATCH /session/{id}`）、导出 Markdown；可通过设置开关决定是否隐藏记忆子会话
+- **文件树增强**：支持模糊搜索与自定义忽略规则（如 `node_modules`），快速定位并插入 `@路径`
+- **双 UI 外观一致**：深浅色主题、字体与自定义快捷键同步到官方界面，滚动条与视觉风格统一
+- **长会话性能**：时间线仅渲染最近 200 条并提示导出完整记录，缓存设上限与 LRU，1000 条消息 + 200 次高频 SSE 增量压测保持平滑
+- **一键诊断包**：诊断页与设置 → 服务器均可导出脱敏 zip，含 `manifest.json`、`settings.json`、`backend.log`、`crash.log`、`frontend-errors.txt` 与 `README.txt`；自动脱敏密钥 / Token / 密码 / Cookie / 邮箱 / 本机用户目录
 - **安全策略**：显式 CSP 白名单，仅放行本地静态资源、loopback 后端、IPC 与上游模型 HTTPS 连接
 
 ## 目录结构
@@ -54,6 +60,7 @@ deveco-desktop/
 │   │   ├── backend.rs    # 后端健康探测、启动、日志、优雅关闭
 │   │   ├── platform.rs   # 跨平台路径 / PATH / 进程树终止 / 信号清理
 │   │   ├── settings.rs   # 设置与窗口几何持久化（原子写）
+│   │   ├── diagnostics.rs # 一键诊断包生成与敏感信息脱敏
 │   │   └── commands.rs   # 前端可调用的 Tauri 命令
 │   ├── capabilities/     # Tauri 权限配置
 │   ├── custom-ui.css     # 注入到官方界面的外观层
@@ -61,6 +68,7 @@ deveco-desktop/
 ├── tests/smoke.py              # 前端 Playwright 冒烟测试（全 mock，无需真实后端）
 ├── tests/client_selftest.py    # 真实 Tauri 客户端端到端自检
 ├── tests/single_instance.py    # macOS 单实例唯一性压力测试
+├── tests/stress_long_session.py # 1000 条消息 + 200 次 SSE 增量性能压测
 └── .github/workflows/build.yml  # CI：质量门禁 + 前端测试 + 四平台构建 + tag 触发 Release 草稿
 ```
 
@@ -108,7 +116,7 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
 | macOS / Linux | `~/.config/deveco-code-desktop/` |
 | Windows | `%APPDATA%\DevEco Code\` |
 
-其中 `settings.json` 保存界面模式、端口、窗口几何与字体偏好；`backend.log` 是后端输出日志，`crash.log` 记录 Rust 原生层 panic。
+其中 `settings.json` 保存界面模式、端口、窗口几何与字体偏好；`backend.log` 是后端输出日志，`crash.log` 记录 Rust 原生层 panic；`diagnostics/` 保存一键导出的脱敏诊断包。
 
 ## 开发与检查
 
@@ -130,6 +138,8 @@ python3 tests/client_selftest.py --prompt "请只回复两个字：通过"
 python3 tests/client_selftest.py --no-backend
 # macOS 单实例唯一性压力测试
 python3 tests/single_instance.py
+# 长会话性能压测（1000 条消息 + 200 次 SSE 增量）
+python3 tests/stress_long_session.py
 ```
 
 `client_selftest.py` 会启动打包后的 `.app`，通过 `DEVECO_CLIENT_SELFTEST=1` 采集真实窗口 URL、DOM、IPC 状态、CSP 违规与后端健康度；传入 `--prompt` 时还会先点「新建会话」，在真实输入框发送并等待 SSE 渲染出回复，上游模型波动时自动重试（默认 `--retries 2`，CI 可用 `--allow-slow` 放行超时）。它只清理自己新建的测试会话，并回收本进程启动的后端，退出后写 `selftest.json`；能捕获 mock 测试覆盖不到的 Tauri 权限、CSP 与运行时问题。

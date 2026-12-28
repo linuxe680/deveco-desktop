@@ -88,7 +88,9 @@
         <button class="ghost-btn" id="btn-official" hidden>↗ 打开官方界面</button>
         <button class="ghost-btn" id="btn-theme">◐ 主题</button>
         <button class="ghost-btn" id="btn-clear-errors">清除前端错误</button>
+        <button class="ghost-btn" id="btn-export-bundle">📦 一键导出诊断包</button>
       </div>
+      <div class="row" id="export-path" hidden></div>
     </div>
   </div>
 
@@ -187,6 +189,34 @@
       $("btn-clear-errors").onclick = () => {
         try { localStorage.removeItem("deveco-glass-v1:errors"); } catch (_) {}
         $("frontend-errors").textContent = "（无前端错误记录）";
+      };
+      $("btn-export-bundle").onclick = async () => {
+        const btn = $("btn-export-bundle");
+        btn.disabled = true;
+        btn.textContent = "正在打包…";
+        try {
+          let errs = [];
+          try { errs = JSON.parse(localStorage.getItem("deveco-glass-v1:errors") || "[]"); } catch (_) {}
+          const messages = Array.isArray(errs)
+            ? errs.map((e) => `[${new Date(e.t || Date.now()).toLocaleString("zh-CN")}] ${e.kind || "error"}: ${e.message || ""}`)
+            : [];
+          const path = await invoke("export_diagnostics_bundle", { frontendErrors: messages });
+          if (typeof path === "string" && path) {
+            $("export-path").hidden = false;
+            $("export-path").textContent = "诊断包路径：" + path + "（已脱敏，分享前请自行确认）";
+            btn.textContent = "✓ 已导出诊断包";
+          } else {
+            btn.textContent = "导出失败";
+          }
+        } catch (e) {
+          btn.textContent = "导出失败";
+          $("export-path").hidden = false;
+          $("export-path").textContent = "导出失败：" + String(e);
+        }
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = "📦 一键导出诊断包";
+        }, 3000);
       };
       $("btn-logs").onclick = () => invoke("open_logs");
       $("btn-glass").onclick = () => invoke("switch_ui", { mode: "glass" });

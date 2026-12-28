@@ -54,6 +54,13 @@ fn default_port() -> u16 {
 fn default_theme() -> String {
     "dark".into()
 }
+fn normalize_theme(theme: &str) -> &'static str {
+    if theme == "light" {
+        "light"
+    } else {
+        "dark"
+    }
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -85,6 +92,16 @@ impl Settings {
         }
         self.ui_font = ui;
         self.mono_font = mono;
+        self.save();
+    }
+
+    /// 同步深浅色主题到设置文件，供官方界面首次加载与模式切换时沿用。
+    pub fn set_theme(&mut self, theme: String) {
+        let next = normalize_theme(&theme).to_string();
+        if self.theme == next {
+            return;
+        }
+        self.theme = next;
         self.save();
     }
 
@@ -301,6 +318,23 @@ mod tests {
         assert_eq!(s.ui_font, None);
         assert_eq!(s.mono_font, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_normalizes_unknown_values_and_roundtrips() {
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("LIGHT"), "dark");
+        assert_eq!(normalize_theme(""), "dark");
+        assert_eq!(normalize_theme("system"), "dark");
+        let mut s = Settings {
+            theme: "light".into(),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.theme, "light");
+        s.theme = normalize_theme("invalid").into();
+        assert_eq!(s.theme, "dark");
     }
 
     #[test]

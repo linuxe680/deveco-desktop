@@ -158,6 +158,39 @@ pub fn notify(app: AppHandle, title: String, body: String) -> Result<(), String>
         .map_err(|e| e.to_string())
 }
 
+/// 保存深浅色主题并在当前已停在官方页面时立即同步。
+#[tauri::command]
+pub fn set_theme_prefs(theme: String, app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut s = match state.settings.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        s.set_theme(theme);
+    }
+    let theme = state.settings().theme.clone();
+    let on_backend = app
+        .get_webview_window("main")
+        .and_then(|w| w.url().ok())
+        .zip(
+            crate::backend_origin(state.active_port())
+                .parse::<Url>()
+                .ok(),
+        )
+        .map(|(cur, backend)| cur.origin() == backend.origin())
+        .unwrap_or(false);
+    if on_backend {
+        if let Some(window) = app.get_webview_window("main") {
+            let js = serde_json::to_string(&theme).unwrap_or_else(|_| "\"dark\"".into());
+            let _ = window.eval(format!(
+                "try{{localStorage.setItem('opencode-color-scheme',{js});document.documentElement.dataset.colorScheme={js};}}catch(e){{}}window.__devecoApplyTheme&&window.__devecoApplyTheme({js});"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 保存字体偏好供官方界面同步，并在当前已停在官方页面时立即生效。
 #[tauri::command]
 pub fn set_font_prefs(
@@ -235,6 +268,18 @@ pub fn set_keybindings(keymap: serde_json::Value, app: AppHandle) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// 一键导出脱敏诊断包（zip）到配置目录并打开所在文件夹。
+#[tauri::command]
+pub fn export_diagnostics_bundle(
+    frontend_errors: Option<Vec<String>>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let path = crate::diagnostics::collect_bundle(&app, frontend_errors.as_deref().unwrap_or(&[]))?;
+    let parent = path.parent().unwrap_or(&path);
+    let _ = platform::reveal_path(parent);
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// 仅在 DEVECO_CLIENT_SELFTEST=1 时启用：把真实客户端运行态写入 selftest.json 后退出。

@@ -56,6 +56,7 @@ window.__TAURI_INTERNALS__ = {
     window.__invokes.push({cmd, args});
     if (cmd === "get_status") return %s;
     if (cmd === "get_log_tail") return 'timestamp=... level=ERROR message="Failed to fetch models.dev"';
+    if (cmd === "export_diagnostics_bundle") return "/tmp/diagnostics-test.zip";
     return null;
   }
 };
@@ -87,7 +88,23 @@ def install_routes(page):
         elif "/file/content" in url:
             body = {"type": "text", "content": '{"hello": "world"}\n'}
         elif "/file?path" in url:
-            body = TREE
+            from urllib.parse import unquote
+            p = unquote(url.split("/file?path=", 1)[1].split("&")[0])
+            if p == ".":
+                body = [
+                    {"name": "config.json", "path": "config.json", "absolute": "/tmp/demo/config.json", "type": "file"},
+                    {"name": "src", "path": "src", "absolute": "/tmp/demo/src", "type": "directory"},
+                    {"name": "node_modules", "path": "node_modules", "absolute": "/tmp/demo/node_modules", "type": "directory"},
+                ]
+            elif p == "src":
+                body = [{"name": "app", "path": "src/app", "absolute": "/tmp/demo/src/app", "type": "directory"}]
+            elif p == "src/app":
+                body = [{"name": "service.ts", "path": "src/app/service.ts", "absolute": "/tmp/demo/src/app/service.ts", "type": "file"}]
+            else:
+                body = [{"name": "dep.js", "path": "node_modules/dep.js", "absolute": "/tmp/demo/node_modules/dep.js", "type": "file"}]
+        elif route.request.method == "PATCH" and "/session/" in url:
+            data = json.loads(route.request.post_data or "{}")
+            body = {"id": url.rsplit("/", 1)[-1].split("?")[0], "title": data.get("title", "")}
         elif "/session/" in url and "/prompt_async" in url:
             body = {}
         elif any(k in url for k in ("/agent", "/project", "/permission", "/question", "/session/status", "/message")):
@@ -103,12 +120,16 @@ def test_glass(page):
     print("[glass.html]")
     page.add_init_script(INIT_JS)
     install_routes(page)
+    page.route(re.compile(r"http://127\.0\.0\.1:\d+/auth$"),
+               lambda r: r.fulfill(status=200, content_type="application/json",
+                                   body='[{"providerID":"deveco","type":"oauth"}]'))
     page.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
     page.wait_for_timeout(400)
 
     check(page.text_content("#app-version") == "v0.2.0", "版本号从 get_status 同步")
     check(page.locator("#session-list .session-item").count() == 1, "会话列表加载")
     check("记忆整合" not in page.inner_text("#session-list"), "隐藏记忆插件自动派生子会话")
+    check(page.locator("#btn-account.authed").count() == 1, "顶栏显示 HUAWEI ID 已登录状态")
 
     # 会话隔离
     page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"p-other", sessionID:"ses-other", permission:"Bash"}})})')
@@ -139,6 +160,13 @@ def test_glass(page):
     check('{"hello": "world"}' in page.inner_text("#file-preview-content"), "文件内容预览")
     page.click("#btn-preview-insert")
     check("@config.json" in page.input_value("#prompt"), "一键插入 @路径")
+
+    # 主题切换同步到官方界面
+    page.click("#btn-theme")
+    page.wait_for_timeout(100)
+    check(any(i["cmd"] == "set_theme_prefs" for i in page.evaluate("window.__invokes")),
+          "主题切换同步到桌面壳设置")
+    page.click("#btn-theme")
 
     # 字体偏好同步
     page.evaluate("window.__devecoSettingsToggle()")
@@ -412,6 +440,143 @@ def test_slow_hint_and_log_tail(context):
     p.close()
 
 
+def test_session_management(context):
+    print("[session management]")
+    p = context.new_page()
+    p.add_init_script(INIT_JS)
+    install_routes(p)
+    other = {"id": "ses-other-dir", "title": "另一个目录会话", "directory": "/tmp/other",
+             "time": {"updated": 9999999999998}}
+    sessions = [{**SESSION, "directory": "/tmp/demo"}, other, MEMORY_SUBAGENT_SESSION]
+    p.route(re.compile(r"http://127\.0\.0\.1:\d+/session\?limit"),
+            lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(sessions)))
+    patches = []
+    p.on("request", lambda r: patches.append(json.loads(r.post_data or "{}"))
+         if r.method == "PATCH" and "/session/" in r.url else None)
+    p.on("dialog", lambda d: d.accept("重命名后的会话"))
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(300)
+
+    check("#session-dir-filter" in p.inner_text("#dir-filter-wrap") or p.locator("#session-dir-filter").count() == 1,
+          "工作目录筛选器已渲染")
+    p.click('[data-sact="pin"][data-sid="ses-other-dir"]')
+    p.wait_for_timeout(100)
+    check("置顶" in p.inner_text(".group-label"), "置顶会话独立分组")
+    check(p.locator("#session-list .session-item").first.get_attribute("data-sid") == "ses-other-dir",
+          "置顶会话排在最前")
+
+    p.click('[data-sact="rename"][data-sid="ses-active"]')
+    p.wait_for_timeout(200)
+    check(any(d.get("title") == "重命名后的会话" for d in patches), "重命名调用 PATCH /session/{id}")
+    check("重命名后的会话" in p.inner_text('[data-sid="ses-active"] .s-title'), "列表标题即时更新")
+
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"message.updated", properties:{info:{id:"msg-md", sessionID:"ses-active", role:"user", time:{created:1}}}})})')
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"message.part.updated", properties:{part:{id:"p-md", messageID:"msg-md", type:"text", text:"导出正文测试"}}})})')
+    p.wait_for_timeout(100)
+    with p.expect_download() as dl_info:
+        p.click('[data-sact="export"][data-sid="ses-active"]')
+    dl = dl_info.value
+    content = open(dl.path(), encoding="utf-8").read()
+    check("# 重命名后的会话" in content and "导出正文测试" in content, "导出 Markdown 包含标题与正文")
+
+    p.select_option("#session-dir-filter", "/tmp/other")
+    p.wait_for_timeout(100)
+    check(p.locator("#session-list .session-item").count() == 1, "按目录筛选只显示匹配会话")
+
+    p.select_option("#session-dir-filter", "")
+    p.click("#btn-settings")
+    p.wait_for_timeout(150)
+    p.click('[data-pref="hideMemorySessions"]')
+    p.evaluate("window.__devecoCloseSettings && window.__devecoCloseSettings()")
+    p.wait_for_timeout(150)
+    check("记忆整合" in p.inner_text("#session-list"), "关闭隐藏记忆子会话开关后显示子会话")
+    p.close()
+
+
+def test_file_tree_search(context):
+    print("[file tree search & ignore]")
+    p = context.new_page()
+    p.add_init_script(INIT_JS)
+    install_routes(p)
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(250)
+    p.click("#btn-files")
+    p.wait_for_timeout(200)
+    check(p.locator("#file-tree-tools").is_visible(), "文件抽屉显示搜索与忽略工具条")
+    p.fill("#file-tree-ignore", "node_modules")
+    p.dispatch_event("#file-tree-ignore", "change")
+    p.wait_for_timeout(100)
+    check("node_modules" not in p.inner_text("#file-tree-body"), "忽略规则隐藏匹配目录")
+    p.fill("#file-tree-search", "sas")
+    p.wait_for_timeout(450)
+    check("src/app/service.ts" in p.inner_text("#file-tree-body"), "模糊搜索命中深层文件")
+    p.click('[data-path="src/app/service.ts"]')
+    p.wait_for_timeout(100)
+    check("@src/app/service.ts" in p.input_value("#prompt"), "搜索结果点击插入 @路径")
+    p.close()
+
+
+def test_edge_cases(context):
+    print("[edge cases]")
+    p = context.new_page()
+    p.add_init_script(INIT_JS)
+    install_routes(p)
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(300)
+
+    # SSE 乱序：part 先于 message.updated 到达，仍应保留并渲染
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"message.part.updated", properties:{part:{id:"p-late", messageID:"msg-late", type:"text", text:"先到的分片"}}})})')
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"message.updated", properties:{info:{id:"msg-late", sessionID:"ses-active", role:"assistant", time:{created:2000}}}})})')
+    p.wait_for_timeout(120)
+    check("先到的分片" in p.inner_text("#thread"), "SSE 乱序到达的 part 不丢失")
+
+    # 审批并发：不同会话的授权卡片按当前会话隔离
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"perm-a", sessionID:"ses-active", permission:"Bash"}})})')
+    p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"perm-b", sessionID:"ses-other", permission:"Edit"}})})')
+    p.wait_for_timeout(120)
+    check(p.locator('[data-perm="perm-a"]').count() == 1 and p.locator('[data-perm="perm-b"]').count() == 0,
+          "并发授权卡片仅显示当前会话")
+
+    # XSS 转义：标题与消息内容中的 HTML 不执行
+    payload = '<img src=x onerror="window.__xss=1">'
+    p.evaluate('(t) => window.__sse.onmessage({data: JSON.stringify({type:"session.updated", properties:{info:{id:"ses-active", title:t, time:{updated:9999999999999}}}})})', payload)
+    p.evaluate('(t) => { window.__sse.onmessage({data: JSON.stringify({type:"message.part.updated", properties:{part:{id:"p-xss", messageID:"msg-xss", type:"text", text:t}}})}); window.__sse.onmessage({data: JSON.stringify({type:"message.updated", properties:{info:{id:"msg-xss", sessionID:"ses-active", role:"assistant", time:{created:3000}}}})}); }', payload)
+    p.wait_for_timeout(150)
+    check(p.evaluate("!window.__xss"), "恶意 HTML 未在页面执行")
+    check(payload in p.inner_text("#session-list"), "会话标题按纯文本转义显示")
+    p.close()
+
+
+def test_diagnostics_bundle(context):
+    print("[one-click diagnostics bundle]")
+    p = context.new_page()
+    p_errors = []
+    p.on("pageerror", lambda e: p_errors.append(str(e)))
+    p.add_init_script(INIT_JS)
+    p.add_init_script('localStorage.setItem("deveco-glass-v1:errors", JSON.stringify([{t:Date.now(),kind:"error",message:"模拟前端异常 sk-abcdefghij123456"}]))')
+    p.goto((FRONTEND / "diagnostics.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(200)
+    p.click("#btn-export-bundle")
+    p.wait_for_timeout(150)
+    calls = p.evaluate('window.__invokes.filter(x => x.cmd === "export_diagnostics_bundle")')
+    check(len(calls) == 1, "诊断页一键导出调用 export_diagnostics_bundle")
+    check("模拟前端异常" in calls[0]["args"]["frontendErrors"][0], "诊断包携带前端错误记录")
+    check("diagnostics-test.zip" in p.inner_text("#export-path"), "诊断页展示导出路径")
+
+    install_routes(p)
+    p.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    p.wait_for_timeout(250)
+    p.evaluate('window.__devecoOpenSettings && window.__devecoOpenSettings("servers")')
+    p.wait_for_timeout(150)
+    p.click('[data-act="export-bundle"]')
+    p.wait_for_timeout(150)
+    calls = p.evaluate('window.__invokes.filter(x => x.cmd === "export_diagnostics_bundle")')
+    check(len(calls) == 1, f"设置面板服务器页也可一键导出诊断包（实际: {len(calls)}, invokes: {[c['cmd'] for c in p.evaluate('window.__invokes')]}）")
+    check("模拟前端异常" in calls[0]["args"]["frontendErrors"][0], "设置面板诊断包同样携带前端错误记录")
+    check(not p_errors, f"诊断包流程无 JS 运行时异常（实际: {p_errors}）")
+    p.close()
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -427,6 +592,10 @@ def main():
             test_regressions(page)
             test_huawei_auth(page)
             test_slow_hint_and_log_tail(context)
+            test_session_management(context)
+            test_file_tree_search(context)
+            test_edge_cases(context)
+            test_diagnostics_bundle(context)
             check(not errors, f"无 JS 运行时异常（实际: {errors}）")
         finally:
             browser.close()

@@ -81,6 +81,7 @@
     showStatus: true,
     showCustomAgents: true,
     showSessionProgressBar: true,
+    hideMemorySessions: true,
     shellToolPartsExpanded: false,
     editToolPartsExpanded: false,
     notifyAgent: true,
@@ -104,7 +105,10 @@
     window.dispatchEvent(new CustomEvent("deveco-prefs-changed"));
   }
   function saveHidden() { localStorage.setItem(HIDDEN, JSON.stringify([...hiddenModels])); }
-  function notifyConfigChanged() { window.dispatchEvent(new CustomEvent("deveco-config-changed")); }
+  function notifyConfigChanged() {
+    window.dispatchEvent(new CustomEvent("deveco-config-changed"));
+    window.dispatchEvent(new CustomEvent("deveco-auth-changed"));
+  }
 
   // 华为账号（HUAWEI ID）OAuth 登录状态：后端通过 /provider/deveco/oauth/authorize 拉起浏览器
   const huaweiAuthState = { busy: false, timer: null, deadline: 0, message: "" };
@@ -309,6 +313,7 @@
           ${row("显示状态栏", "显示底部状态与连接信息", sw("showStatus"))}
           ${row("显示自定义 Agent", "在 Agent 列表中包含自定义 Agent", sw("showCustomAgents"))}
           ${row("显示会话进度条", "智能体工作时在会话顶部显示进度条", sw("showSessionProgressBar"))}
+          ${row("隐藏记忆子会话", "隐藏记忆插件自动派生的后台子会话", sw("hideMemorySessions"))}
           ${row("展开 shell 工具部分", "默认展开时间线中的 shell 工具输出", sw("shellToolPartsExpanded"))}
           ${row("展开编辑工具部分", "默认展开 edit、write、patch 工具输出", sw("editToolPartsExpanded"))}
         `)}
@@ -401,8 +406,9 @@
           <div class="sv2-form-actions" style="padding:6px 0 4px">
             <button class="sv2-btn sm" data-act="refresh-logs">刷新日志</button>
             <button class="sv2-btn sm" data-act="logs">打开日志文件</button>
+            <button class="sv2-btn sm" data-act="export-bundle">一键导出诊断包</button>
           </div>
-          <p class="sv2-hint">上游模型服务出错（如 <code>Failed to fetch models.dev</code>）会在此显示，便于判断等待原因。</p>
+          <p class="sv2-hint">上游模型服务出错（如 <code>Failed to fetch models.dev</code>）会在此显示，便于判断等待原因。诊断包会自动脱敏密钥与本机用户路径。</p>
         `)}
         <p class="sv2-hint">启动桌面客户端时自动复用或拉起 <code>deveco serve --port ${PORT}</code>，退出时按进程树清理。</p>
       </div>`;
@@ -626,6 +632,19 @@
             setTimeout(() => refreshBackend().then(() => { if (isOpen() && !kbdCapture) render(); }).catch(() => {}), 2500);
           } else if (act === "logs") await invokeTauri("open_logs");
           else if (act === "refresh-logs") { logTailLoaded = false; await refreshLogTail(); }
+          else if (act === "export-bundle") {
+            try {
+              let errs = [];
+              try { errs = JSON.parse(localStorage.getItem("deveco-glass-v1:errors") || "[]"); } catch (_) {}
+              const messages = Array.isArray(errs)
+                ? errs.map((e) => `[${new Date(e.t || Date.now()).toLocaleString("zh-CN")}] ${e.kind || "error"}: ${e.message || ""}`)
+                : [];
+              const path = await invokeTauri("export_diagnostics_bundle", { frontendErrors: messages });
+              if (typeof path === "string" && path) toast("诊断包已导出：" + path);
+            } catch (e) {
+              toast("导出诊断包失败：" + String(e));
+            }
+          }
           else if (act === "diagnostics") {
             close();
             const q = new URLSearchParams({ port: String(PORT), theme: document.documentElement.dataset.theme || "dark" });

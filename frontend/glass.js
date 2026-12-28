@@ -58,6 +58,7 @@
     showStatus: true,
     showCustomAgents: true,
     showSessionProgressBar: true,
+    hideMemorySessions: true,
     shellToolPartsExpanded: false,
     editToolPartsExpanded: false,
     notifyAgent: true,
@@ -80,6 +81,7 @@
     app: $("app"), sidebar: $("sidebar"), rail: $("rail"),
     workspace: $("workspace-select"), search: $("session-search"), searchWrap: $("search-wrap"), sessionList: $("session-list"),
     crumbDir: $("crumb-dir"), crumbTitle: $("crumb-title"), statusPill: $("status-pill"),
+    btnAccount: $("btn-account"), accountDot: $("account-dot"), accountLabel: $("account-label"),
     threadScroll: $("thread-scroll"), thread: $("thread"),
     slowHint: $("slow-hint"), slowHintText: $("slow-hint-text"), btnSlowLogs: $("btn-slow-logs"),
     prompt: $("prompt"), send: $("btn-send"), sendIcon: $("send-icon"),
@@ -106,6 +108,7 @@
     inspectorView: "diff",
     diffMode: localStorage.getItem(LS + ":diffMode") === "split" ? "split" : "unified",
     fileTree: [],
+    fileSearch: "",
     dirCache: new Map(),
     expandedDirs: new Set(),
     agents: [],
@@ -150,6 +153,7 @@
   }
   const get = (p) => api(p);
   const post = (p, body = {}) => api(p, { method: "POST", body: JSON.stringify(body) });
+  const patch = (p, body = {}) => api(p, { method: "PATCH", body: JSON.stringify(body) });
 
   function setHealth(ok, label) {
     el.health.classList.toggle("ok", !!ok);
@@ -284,16 +288,97 @@
   // 后端记忆插件（Auto Dream / Auto Extraction）会自动派生后台子会话，
   // 这类会话不是用户主动发起的对话，不应混在主会话列表里。
   function isMemorySubagentSession(s) {
+    if (prefs.hideMemorySessions === false) return false;
     const title = String(titleOf(s) || "");
     return /^🧠\s*记忆(提取|整合|整理|维护)/.test(title) || /\(@[^)]*subagent\)/.test(title);
   }
 
+  const PINNED_KEY = LS + ":pinned";
+  function readPinned() {
+    try {
+      const v = JSON.parse(localStorage.getItem(PINNED_KEY) || "[]");
+      return new Set(Array.isArray(v) ? v : []);
+    } catch (_) { return new Set(); }
+  }
+  function savePinned(set) {
+    try { localStorage.setItem(PINNED_KEY, JSON.stringify([...set])); } catch (_) {}
+  }
+  let dirFilter = "";
+  function renderDirFilter() {
+    const box = $("dir-filter-wrap"), sel = $("session-dir-filter");
+    if (!box || !sel) return;
+    const dirs = [...new Set(state.sessions.map((s) => s.directory).filter(Boolean))].sort();
+    if (dirFilter && !dirs.includes(dirFilter)) dirFilter = "";
+    box.hidden = !prefs.showSearch || dirs.length < 2;
+    sel.innerHTML = `<option value="">全部目录（${dirs.length}）</option>` +
+      dirs.map((d) => `<option value="${esc(d)}" ${d === dirFilter ? "selected" : ""}>${esc(baseName(d))}</option>`).join("");
+    sel.value = dirFilter;
+  }
+  async function handleSessionAction(act, sid) {
+    const s = state.sessions.find((x) => x.id === sid);
+    if (!s) return;
+    if (act === "pin") {
+      const pinned = readPinned();
+      if (pinned.has(sid)) pinned.delete(sid); else pinned.add(sid);
+      savePinned(pinned);
+      renderSessions();
+    } else if (act === "rename") {
+      const next = prompt("重命名会话：", titleOf(s));
+      if (!next || !next.trim() || next.trim() === titleOf(s)) return;
+      try {
+        const updated = await patch(`/session/${encodeURIComponent(sid)}`, { title: next.trim() });
+        s.title = updated?.title || next.trim();
+        renderSessions();
+        if (sid === state.activeSession) el.crumbTitle.textContent = titleOf(s);
+      } catch (e) { toast("重命名失败：" + e.message); }
+    } else if (act === "export") {
+      await exportSessionMd(sid);
+    }
+  }
+  async function exportSessionMd(sid) {
+    const s = state.sessions.find((x) => x.id === sid);
+    if (!s) return;
+    let infos = sid === state.activeSession
+      ? [...state.messages.values()].filter((m) => m.sessionID === sid)
+      : [];
+    if (!infos.length) {
+      try {
+        const list = await get(`/session/${encodeURIComponent(sid)}/message?directory=${encodeURIComponent(state.directory || "")}`);
+        infos = Array.isArray(list) ? list : [];
+      } catch (_) {}
+    }
+    infos.sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
+    const lines = [`# ${titleOf(s)}`, "", `> 导出时间：${new Date().toLocaleString("zh-CN")}`, ""];
+    for (const info of infos) {
+      const role = info.role === "user" ? "你" : (info.modelID || "DevEco Code");
+      const parts = state.parts.get(info.id);
+      const text = parts && parts.size
+        ? [...parts.values()].filter((p) => p.type === "text").map((p) => p.text || "").join("\n\n")
+        : (info.parts || []).filter((p) => p.type === "text").map((p) => p.text || "").join("\n\n");
+      if (!text.trim()) continue;
+      lines.push(`## ${role}`, "", text.trim(), "");
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${titleOf(s).replace(/[\\/:*?"<>|]/g, "_").slice(0, 60)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast("已导出会话 Markdown");
+  }
+
   function renderSessions() {
+    renderDirFilter();
     const q = el.search.value.trim().toLowerCase();
+    const pinned = readPinned();
     const list = state.sessions
       .filter((s) => !isMemorySubagentSession(s))
+      .filter((s) => !dirFilter || (s.directory || "") === dirFilter)
       .filter((s) => !q || titleOf(s).toLowerCase().includes(q) || (s.directory || "").toLowerCase().includes(q))
-      .sort((a, b) => (b.time?.updated || 0) - (a.time?.updated || 0));
+      .sort((a, b) => (pinned.has(b.id) ? 1 : 0) - (pinned.has(a.id) ? 1 : 0)
+        || (b.time?.updated || 0) - (a.time?.updated || 0));
     // 计数不受搜索词影响，但应排除隐藏的记忆子会话
     const loaded = state.sessions.filter((s) => !isMemorySubagentSession(s)).length;
     const moreHtml = state.hasMoreSessions
@@ -301,26 +386,37 @@
       : "";
     if (!list.length) {
       // 过滤后当前页为空但后端仍有下一页时，必须保留「加载更多」，否则真实会话被永久挡住
-      el.sessionList.innerHTML = `<div class="empty-side">${q ? "没有匹配的会话" : "暂无会话，点上方新建"}</div>` + moreHtml;
+      el.sessionList.innerHTML = `<div class="empty-side">${q || dirFilter ? "没有匹配的会话" : "暂无会话，点上方新建"}</div>` + moreHtml;
       const more = $("btn-load-more");
       if (more) more.onclick = () => loadSessions(true);
       return;
     }
     let html = "", lastGroup = "";
     for (const s of list) {
-      const g = groupOf(s.time?.updated);
+      const isPinned = pinned.has(s.id);
+      const g = isPinned ? "置顶" : groupOf(s.time?.updated);
       if (g !== lastGroup) { html += `<div class="group-label">${g}</div>`; lastGroup = g; }
       const statusType = state.status.get(s.id)?.type;
       const busy = statusType === "busy" || statusType === "retry";
-      html += `<button class="session-item ${s.id === state.activeSession ? "active" : ""}" data-sid="${esc(s.id)}">
-        <span class="s-dot ${busy ? "busy" : ""}"></span>
-        <span class="s-title">${esc(titleOf(s))}</span>
-        <span class="s-time">${relTime(s.time?.updated)}</span>
-      </button>`;
+      html += `<div class="session-row">
+        <button class="session-item ${s.id === state.activeSession ? "active" : ""}" data-sid="${esc(s.id)}">
+          <span class="s-dot ${busy ? "busy" : ""}"></span>
+          <span class="s-title">${esc(titleOf(s))}</span>
+          <span class="s-time">${relTime(s.time?.updated)}</span>
+        </button>
+        <span class="s-actions">
+          <button type="button" data-sact="pin" data-sid="${esc(s.id)}" title="${isPinned ? "取消置顶" : "置顶"}">${isPinned ? "★" : "☆"}</button>
+          <button type="button" data-sact="rename" data-sid="${esc(s.id)}" title="重命名">✎</button>
+          <button type="button" data-sact="export" data-sid="${esc(s.id)}" title="导出 Markdown">⇩</button>
+        </span>
+      </div>`;
     }
     el.sessionList.innerHTML = html + moreHtml;
     el.sessionList.querySelectorAll(".session-item").forEach((b) => {
       b.onclick = () => openSession(b.dataset.sid);
+    });
+    el.sessionList.querySelectorAll("[data-sact]").forEach((b) => {
+      b.onclick = (e) => { e.stopPropagation(); handleSessionAction(b.dataset.sact, b.dataset.sid); };
     });
     const moreBtn = $("btn-load-more");
     if (moreBtn) moreBtn.onclick = () => loadSessions(true);
@@ -330,6 +426,17 @@
   // 避免流式输出时每次都重新解析整段 markdown。
   const partHtmlCache = new Map();
   const PART_CACHE_MAX = 400;
+  const MAX_RENDER_MESSAGES = 200;
+  const MAX_CACHED_MESSAGES = 600;
+  function trimMessageCaches() {
+    if (state.messages.size <= MAX_CACHED_MESSAGES) return;
+    let drop = state.messages.size - MAX_CACHED_MESSAGES + 100;
+    for (const id of state.messages.keys()) {
+      state.messages.delete(id);
+      state.parts.delete(id);
+      if (--drop <= 0) break;
+    }
+  }
   function cachedPartHtml(part) {
     if (!part || !part.id) return partHtml(part);
     // part.id 只在同一消息内唯一，缓存键必须带上 messageID，避免跨消息误命中与互相淘汰
@@ -497,8 +604,10 @@
     const active = state.sessions.find((s) => s.id === sid);
     el.crumbTitle.textContent = active ? titleOf(active) : "新会话";
 
-    const infos = [...state.messages.values()].filter((m) => !sid || m.sessionID === sid)
+    const allInfos = [...state.messages.values()].filter((m) => !sid || m.sessionID === sid)
       .sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
+    const infos = allInfos.length > MAX_RENDER_MESSAGES
+      ? allInfos.slice(-MAX_RENDER_MESSAGES) : allInfos;
 
     const pendingPerms = state.permissions.filter(forActiveSession);
     const pendingQuestions = state.questions.filter(forActiveSession);
@@ -526,6 +635,15 @@
         list.addEventListener("click", handleMsgAction);
       }
     }
+    let note = el.thread.querySelector(".thread-window-note");
+    if (allInfos.length > MAX_RENDER_MESSAGES) {
+      if (!note) {
+        note = document.createElement("div");
+        note.className = "thread-window-note";
+        el.thread.insertBefore(note, list);
+      }
+      note.textContent = `仅显示最近 ${MAX_RENDER_MESSAGES} 条消息（共 ${allInfos.length} 条），导出 Markdown 可查看完整记录`;
+    } else if (note) note.remove();
     const approvals = el.thread.querySelector(".thread-approvals");
     const thinking = el.thread.querySelector(".thread-thinking");
 
@@ -668,6 +786,7 @@
       document.querySelectorAll(".inspector-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === "diff"));
     }
     renderAgents();
+    renderSessions();
     updateSendButton();
   }
 
@@ -702,6 +821,19 @@
     } catch (e) { console.warn("refreshConfig", e); }
   }
 
+  function setAccountUI(authed) {
+    if (!el.btnAccount) return;
+    el.btnAccount.classList.toggle("authed", !!authed);
+    el.btnAccount.title = authed ? "已登录 HUAWEI ID，点击管理账号" : "未登录 HUAWEI ID，点击登录";
+    if (el.accountLabel) el.accountLabel.textContent = authed ? "HUAWEI ID" : "未登录";
+  }
+  async function refreshAuthState() {
+    try {
+      const auths = await get("/auth");
+      setAccountUI((auths || []).some((a) => a?.providerID === "deveco" && a?.type === "oauth"));
+    } catch (_) {}
+  }
+
   // 端口顺延、后端就绪、手动重启可能同时触发 bootstrap；串行执行避免并发建两个 SSE
   let bootstrapQueue = Promise.resolve();
   function loadBootstrap() {
@@ -717,9 +849,11 @@
     } catch (e) { setHealth(false, "后端未连接"); }
 
     try {
-      const [config, providers, agents, projects] = await Promise.all([
-        get("/config"), get("/config/providers"), get("/agent"), get("/project")
+      const [config, providers, agents, projects, auths] = await Promise.all([
+        get("/config"), get("/config/providers"), get("/agent"), get("/project"),
+        get("/auth").catch(() => [])
       ]);
+      setAccountUI((auths || []).some((a) => a?.providerID === "deveco" && a?.type === "oauth"));
       state.configModel = config?.model || "";
       const ranked = [...(projects || [])]
         .filter((p) => p.worktree)
@@ -788,7 +922,8 @@
       // 先按后端原始条数判断是否还有下一页：若隐藏的记忆子会话占满 limit，
       // 过滤后再判断会导致「加载更多」过早消失。
       state.hasMoreSessions = raw.length >= state.sessionLimit;
-      state.sessions = raw.filter((s) => !isMemorySubagentSession(s));
+      // 保留原始列表，由 renderSessions 按开关统一过滤；关闭隐藏开关时无需重新请求后端
+      state.sessions = raw;
     } catch (e) {
       if (!more) { state.sessions = []; state.hasMoreSessions = false; }
     }
@@ -1003,25 +1138,29 @@
     renderFileTree();
   }
 
-  function renderFileTree() {
-    const body = $("file-tree-body");
-    if (!body || body.hidden) return;
-    const root = state.dirCache.get(".") || [];
-    if (!root.length) {
-      body.innerHTML = `<div class="empty-side">目录为空或无法读取</div>`;
-      return;
-    }
-    const nodeHtml = (item, depth) => {
-      // 防止符号链接成环导致无限递归
-      if (depth > 12) return "";
-      const isDir = item.type === "directory";
-      const expanded = isDir && state.expandedDirs.has(item.path);
-      const pad = 8 + depth * 14;
-      const row = `<div class="tree-row${item.ignored ? " ignored" : ""}" style="padding-left:${pad}px" data-path="${esc(item.path)}" data-type="${isDir ? "dir" : "file"}"><span class="tree-icon">${isDir ? (expanded ? "▾" : "▸") : "·"}</span><span class="tree-name" title="${esc(item.absolute || item.path)}">${esc(item.name)}</span>${isDir ? "" : `<button class="tree-preview" data-preview="${esc(item.path)}" title="预览文件内容">👁</button>`}</div>`;
-      if (!isDir || !expanded) return row;
-      return row + (state.dirCache.get(item.path) || []).map((c) => nodeHtml(c, depth + 1)).join("");
-    };
-    body.innerHTML = root.map((it) => nodeHtml(it, 0)).join("");
+  const FILE_IGNORE_KEY = LS + ":fileIgnore";
+  let fileSearchTimer = null;
+  function readFileIgnore() {
+    try {
+      const v = JSON.parse(localStorage.getItem(FILE_IGNORE_KEY) || "[]");
+      return (Array.isArray(v) ? v : []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+    } catch (_) { return []; }
+  }
+  function isIgnoredPath(path) {
+    const rules = readFileIgnore();
+    if (!rules.length) return false;
+    const parts = String(path || "").toLowerCase().split("/");
+    return rules.some((r) => parts.some((p) => p === r || p.includes(r)));
+  }
+  function fuzzyMatch(text, q) {
+    const s = String(text || "").toLowerCase(), t = String(q || "").toLowerCase().trim();
+    if (!t) return true;
+    if (s.includes(t)) return true;
+    let i = 0;
+    for (const ch of s) { if (ch === t[i]) i++; if (i >= t.length) return true; }
+    return false;
+  }
+  function bindTreeRows(body) {
     body.querySelectorAll(".tree-row").forEach((row) => {
       row.onclick = () => {
         if (row.dataset.type === "dir") toggleDir(row.dataset.path);
@@ -1034,6 +1173,68 @@
     body.querySelectorAll(".tree-preview").forEach((btn) => {
       btn.onclick = (e) => { e.stopPropagation(); showFilePreview(btn.dataset.preview); };
     });
+  }
+  async function runFileSearch(q) {
+    const body = $("file-tree-body");
+    if (!body) return;
+    const needle = String(q || "").trim();
+    state.fileSearch = needle;
+    if (!needle) { renderFileTree(); return; }
+    const hits = [];
+    const queue = [{ path: ".", depth: 0 }];
+    let fetched = 0;
+    while (queue.length && fetched < 24 && hits.length < 80) {
+      const { path, depth } = queue.shift();
+      let entries = state.dirCache.get(path);
+      if (!entries) {
+        try { entries = (await get("/file?path=" + encodeURIComponent(path))) || []; }
+        catch (_) { entries = []; }
+        state.dirCache.set(path, entries);
+        fetched++;
+      }
+      if (state.fileSearch !== needle) return;
+      for (const it of entries) {
+        if (it.ignored || isIgnoredPath(it.path)) continue;
+        if (it.type === "directory") {
+          if (depth < 4) queue.push({ path: it.path, depth: depth + 1 });
+        } else if (fuzzyMatch(it.path, needle)) {
+          hits.push(it);
+          if (hits.length >= 80) break;
+        }
+      }
+    }
+    if (state.fileSearch !== needle) return;
+    if (!hits.length) {
+      body.innerHTML = `<div class="empty-side">没有匹配 “${esc(needle)}” 的文件</div>`;
+      return;
+    }
+    body.innerHTML = hits.map((h) => `<div class="tree-row" style="padding-left:10px" data-path="${esc(h.path)}" data-type="file"><span class="tree-icon">·</span><span class="tree-name" title="${esc(h.absolute || h.path)}">${esc(h.path)}</span><button class="tree-preview" data-preview="${esc(h.path)}" title="预览文件内容">👁</button></div>`).join("");
+    bindTreeRows(body);
+  }
+
+  function renderFileTree() {
+    const body = $("file-tree-body");
+    if (!body || body.hidden) return;
+    if (state.fileSearch) { runFileSearch(state.fileSearch); return; }
+    const root = (state.dirCache.get(".") || []).filter((it) => !it.ignored && !isIgnoredPath(it.path));
+    if (!root.length) {
+      body.innerHTML = `<div class="empty-side">目录为空或无法读取</div>`;
+      return;
+    }
+    const nodeHtml = (item, depth) => {
+      // 防止符号链接成环导致无限递归
+      if (depth > 12) return "";
+      const isDir = item.type === "directory";
+      const expanded = isDir && state.expandedDirs.has(item.path);
+      const pad = 8 + depth * 14;
+      const row = `<div class="tree-row${item.ignored ? " ignored" : ""}" style="padding-left:${pad}px" data-path="${esc(item.path)}" data-type="${isDir ? "dir" : "file"}"><span class="tree-icon">${isDir ? (expanded ? "▾" : "▸") : "·"}</span><span class="tree-name" title="${esc(item.absolute || item.path)}">${esc(item.name)}</span>${isDir ? "" : `<button class="tree-preview" data-preview="${esc(item.path)}" title="预览文件内容">👁</button>`}</div>`;
+      if (!isDir || !expanded) return row;
+      return row + (state.dirCache.get(item.path) || [])
+        .filter((c) => !c.ignored && !isIgnoredPath(c.path))
+        .map((c) => nodeHtml(c, depth + 1)).join("");
+    };
+    body.innerHTML = root.map((it) => nodeHtml(it, 0)).join("");
+    bindTreeRows(body);
   }
 
   async function showFilePreview(path) {
@@ -1062,6 +1263,8 @@
     document.querySelectorAll(".inspector-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     $("inspector-body").hidden = view !== "diff";
     $("file-tree-body").hidden = view !== "files";
+    const tools = $("file-tree-tools");
+    if (tools) tools.hidden = view !== "files";
     if (view === "diff") loadDiff(); else loadFileTree();
   }
 
@@ -1070,6 +1273,8 @@
     $("inspector").classList.remove("split-mode");
     el.diffBtn.classList.remove("on");
     el.filesBtn.classList.remove("on");
+    const tools = $("file-tree-tools");
+    if (tools) tools.hidden = true;
   }
 
   // ---------- SSE ----------
@@ -1126,6 +1331,7 @@
           if (p.info) {
             state.messages.set(p.info.id, p.info);
             if (!state.parts.has(p.info.id)) state.parts.set(p.info.id, new Map());
+            trimMessageCaches();
             queueRender();
           }
           break;
@@ -1136,6 +1342,7 @@
             const mid = p.part.messageID;
             if (!state.parts.has(mid)) state.parts.set(mid, new Map());
             state.parts.get(mid).set(p.part.id, p.part);
+            trimMessageCaches();
             queueRender();
           }
           break;
@@ -1310,6 +1517,7 @@
     state.theme = t;
     document.documentElement.dataset.theme = t;
     localStorage.setItem(LS + ":theme", t);
+    invokeTauri("set_theme_prefs", { theme: t }).catch(() => {});
   }
   window.__devecoSetTheme = setTheme;
 
@@ -1348,7 +1556,11 @@
     try { await invokeTauri("notify", { title, body }); } catch (_) {}
   }
   // 设置面板已内嵌在当前页面：原地滑入，不跳转、不重载、保留会话状态
-  async function openSettings() {
+  async function openSettings(tab) {
+    if (tab && typeof window.__devecoOpenSettings === "function") {
+      window.__devecoOpenSettings(tab);
+      return;
+    }
     if (typeof window.__devecoSettingsToggle === "function") {
       window.__devecoSettingsToggle();
       return;
@@ -1401,6 +1613,9 @@
     el.health.onclick = () => { if (!el.health.classList.contains("ok")) restartBackend(); else loadBootstrap(); };
 
     el.send.onclick = send;
+    if (el.btnAccount) el.btnAccount.onclick = () => openSettings("providers");
+    window.addEventListener("deveco-auth-changed", refreshAuthState);
+    setInterval(refreshAuthState, 60000);
     if (el.btnSlowLogs) el.btnSlowLogs.onclick = () => window.__devecoOpenSettings?.("servers");
     setInterval(updateSlowHint, 500);
     $("btn-attach").onclick = () => $("file-input").click();
@@ -1452,6 +1667,22 @@
       b.onclick = () => openInspector(b.dataset.view);
     });
     $("btn-close-inspector").onclick = closeInspector;
+    const fileSearch = $("file-tree-search"), fileIgnore = $("file-tree-ignore");
+    if (fileIgnore) {
+      fileIgnore.value = readFileIgnore().join(",");
+      fileIgnore.onchange = () => {
+        const rules = fileIgnore.value.split(",").map((s) => s.trim()).filter(Boolean);
+        try { localStorage.setItem(FILE_IGNORE_KEY, JSON.stringify(rules)); } catch (_) {}
+        if (state.fileSearch) runFileSearch(state.fileSearch); else renderFileTree();
+      };
+    }
+    if (fileSearch) {
+      fileSearch.oninput = () => {
+        clearTimeout(fileSearchTimer);
+        const q = fileSearch.value;
+        fileSearchTimer = setTimeout(() => runFileSearch(q), 180);
+      };
+    }
     $("btn-diff-mode").onclick = () => {
       state.diffMode = state.diffMode === "split" ? "unified" : "split";
       try { localStorage.setItem(LS + ":diffMode", state.diffMode); } catch (_) {}
@@ -1462,6 +1693,8 @@
       if (!el.searchWrap.hidden) el.search.focus();
       else { el.search.value = ""; renderSessions(); }
     };
+    const dirSel = $("session-dir-filter");
+    if (dirSel) dirSel.onchange = () => { dirFilter = dirSel.value; renderSessions(); };
     el.search.addEventListener("blur", () => {
       if (!el.search.value.trim()) el.searchWrap.hidden = true;
     });

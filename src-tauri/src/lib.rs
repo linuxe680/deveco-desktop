@@ -3,6 +3,7 @@
 
 mod backend;
 mod commands;
+mod diagnostics;
 mod platform;
 mod settings;
 
@@ -97,6 +98,7 @@ fn init_script(
     ui_font: Option<&str>,
     mono_font: Option<&str>,
     keymap: &serde_json::Value,
+    theme: &str,
 ) -> String {
     let css =
         serde_json::to_string(include_str!("../custom-ui.css")).unwrap_or_else(|_| "\"\"".into());
@@ -104,6 +106,7 @@ fn init_script(
         .unwrap_or_else(|_| "\"\"".into());
     let ports = serde_json::to_string(allowed_ports).unwrap_or_else(|_| "[]".into());
     let keymap_json = serde_json::to_string(keymap).unwrap_or_else(|_| "{}".into());
+    let theme_json = serde_json::to_string(theme).unwrap_or_else(|_| "\"dark\"".into());
     let mod_key = if cfg!(target_os = "macos") {
         "metaKey:true"
     } else {
@@ -111,7 +114,7 @@ fn init_script(
     };
     format!(
         r#"(function(){{
-  var ALLOWED_PORTS={ports}, MOD_KEY={{{mod_key}}}, KEYMAP={keymap_json};
+  var ALLOWED_PORTS={ports}, MOD_KEY={{{mod_key}}}, KEYMAP={keymap_json}, DESKTOP_THEME={theme_json};
   var css={css}, FONT_CSS={font_css};
   function isBackend(){{
     if(location.protocol!=="http:")return false;
@@ -162,6 +165,20 @@ fn init_script(
     setFontCss((ui!==null||mono!==null)?fontCss(ui,mono):FONT_CSS);
   }}
   window.__devecoApplyFonts=function(ui,mono){{setFontCss(fontCss(ui,mono));}};
+  function applyTheme(){{
+    if(!isBackend())return;
+    // 官方界面尚未选择配色时沿用桌面壳主题；用户自行切换后不强行覆盖
+    try{{
+      if(!localStorage.getItem("opencode-color-scheme"))
+        localStorage.setItem("opencode-color-scheme",DESKTOP_THEME);
+    }}catch(e){{}}
+  }}
+  window.__devecoApplyTheme=function(next){{
+    DESKTOP_THEME=next==="light"?"light":"dark";
+    if(!isBackend())return;
+    try{{localStorage.setItem("opencode-color-scheme",DESKTOP_THEME);}}catch(e){{}}
+    if(document.documentElement)document.documentElement.dataset.colorScheme=DESKTOP_THEME;
+  }};
   function apply(){{
     if(!isBackend())return;
     var root=document.documentElement,head=document.head;
@@ -171,6 +188,7 @@ fn init_script(
     if(el.parentNode!==head||el.nextSibling)head.appendChild(el);
     if(el.textContent!==css)el.textContent=css;
     applyFonts();
+    applyTheme();
   }}
   function addSwitch(){{
     if(!isBackend()||!document.body||document.getElementById("deveco-glass-switch"))return;
@@ -637,6 +655,7 @@ pub fn run() {
         settings.ui_font.as_deref(),
         settings.mono_font.as_deref(),
         settings.keymap.as_ref().unwrap_or(&empty_keymap),
+        &settings.theme,
     );
     // 自检脚本随 init_script 注入：即使后端不可用、页面导航到诊断页也能采集报告
     let script = if std::env::var_os("DEVECO_CLIENT_SELFTEST").is_some() {
@@ -667,7 +686,9 @@ pub fn run() {
             commands::open_official,
             commands::notify,
             commands::set_font_prefs,
+            commands::set_theme_prefs,
             commands::set_keybindings,
+            commands::export_diagnostics_bundle,
             commands::selftest_report,
         ])
         .setup(move |app| {
@@ -807,7 +828,9 @@ mod tests {
             Some("JetBrains Mono"),
             Some("Fira Code"),
             &serde_json::json!({"newSession": "Mod+Shift+K"}),
+            "dark",
         );
+        assert!(script.contains("__devecoApplyTheme"));
         assert!(script.contains("__devecoApplyFonts"));
         assert!(script.contains("JetBrains Mono"));
         assert!(script.contains("ALLOWED_PORTS"));
@@ -855,5 +878,13 @@ mod tests {
             }
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    #[test]
+    fn selftest_captures_csp_and_isolates_health_errors() {
+        let script = selftest_js(None);
+        assert!(script.contains("securitypolicyviolation"));
+        assert!(script.contains("report.health={healthy:false,error:String(e)}"));
+        assert!(script.contains("report.dialog.cleaned=true"));
     }
 }
