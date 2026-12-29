@@ -338,23 +338,29 @@
   async function exportSessionMd(sid) {
     const s = state.sessions.find((x) => x.id === sid);
     if (!s) return;
-    let infos = sid === state.activeSession
-      ? [...state.messages.values()].filter((m) => m.sessionID === sid)
-      : [];
+    // 优先从后端拉取完整消息与 parts：本地 state.messages 在长会话 SSE 增量下会被
+    // trimMessageCaches() 裁剪，直接拿缓存导出会丢早期记录；后端返回的 {info, parts}
+    // 也必须拆包，否则非当前会话只会导出空正文。
+    let infos = [];
+    try {
+      const list = await get(`/session/${encodeURIComponent(sid)}/message?directory=${encodeURIComponent(state.directory || "")}`);
+      infos = (Array.isArray(list) ? list : [])
+        .map((m) => (m && m.info ? { ...m.info, parts: m.parts || m.info.parts || [] } : m))
+        .filter((m) => m && m.id);
+    } catch (_) {}
     if (!infos.length) {
-      try {
-        const list = await get(`/session/${encodeURIComponent(sid)}/message?directory=${encodeURIComponent(state.directory || "")}`);
-        infos = Array.isArray(list) ? list : [];
-      } catch (_) {}
+      infos = [...state.messages.values()].filter((m) => m.sessionID === sid);
     }
     infos.sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
     const lines = [`# ${titleOf(s)}`, "", `> 导出时间：${new Date().toLocaleString("zh-CN")}`, ""];
     for (const info of infos) {
       const role = info.role === "user" ? "你" : (info.modelID || "DevEco Code");
       const parts = state.parts.get(info.id);
-      const text = parts && parts.size
+      const liveText = parts && parts.size
         ? [...parts.values()].filter((p) => p.type === "text").map((p) => p.text || "").join("\n\n")
-        : (info.parts || []).filter((p) => p.type === "text").map((p) => p.text || "").join("\n\n");
+        : "";
+      const savedText = (info.parts || []).filter((p) => p && p.type === "text").map((p) => p.text || "").join("\n\n");
+      const text = liveText || savedText;
       if (!text.trim()) continue;
       lines.push(`## ${role}`, "", text.trim(), "");
     }

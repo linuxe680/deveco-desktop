@@ -470,6 +470,23 @@ def test_session_management(context):
     check(any(d.get("title") == "重命名后的会话" for d in patches), "重命名调用 PATCH /session/{id}")
     check("重命名后的会话" in p.inner_text('[data-sid="ses-active"] .s-title'), "列表标题即时更新")
 
+    def export_messages(route):
+        if "/session/ses-active/message" in route.request.url:
+            # 后端返回完整历史（含本地缓存已被裁剪的早期消息）
+            body = [
+                {"info": {"id": "msg-old", "sessionID": "ses-active", "role": "user", "time": {"created": 0}},
+                 "parts": [{"id": "p-old", "type": "text", "text": "早期历史正文"}]},
+                {"info": {"id": "msg-md", "sessionID": "ses-active", "role": "assistant", "time": {"created": 2}},
+                 "parts": [{"id": "p-db", "type": "text", "text": "后端正文"}]},
+            ]
+        else:
+            body = [
+                {"info": {"id": "msg-other", "sessionID": "ses-other-dir", "role": "user", "time": {"created": 1}},
+                 "parts": [{"id": "p-other", "type": "text", "text": "其他会话正文"}]},
+            ]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    p.route(re.compile(r"http://127\.0\.0\.1:\d+/session/[^/]+/message\?directory="), export_messages)
+
     p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"message.updated", properties:{info:{id:"msg-md", sessionID:"ses-active", role:"user", time:{created:1}}}})})')
     p.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"message.part.updated", properties:{part:{id:"p-md", messageID:"msg-md", type:"text", text:"导出正文测试"}}})})')
     p.wait_for_timeout(100)
@@ -478,6 +495,12 @@ def test_session_management(context):
     dl = dl_info.value
     content = open(dl.path(), encoding="utf-8").read()
     check("# 重命名后的会话" in content and "导出正文测试" in content, "导出 Markdown 包含标题与正文")
+    check("早期历史正文" in content, "导出 Markdown 包含后端完整历史（不受本地缓存裁剪影响）")
+
+    with p.expect_download() as dl_info2:
+        p.click('[data-sact="export"][data-sid="ses-other-dir"]')
+    content2 = open(dl_info2.value.path(), encoding="utf-8").read()
+    check("其他会话正文" in content2, "非当前会话导出 Markdown 正确拆包后端 {info, parts}")
 
     p.select_option("#session-dir-filter", "/tmp/other")
     p.wait_for_timeout(100)

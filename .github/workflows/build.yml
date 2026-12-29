@@ -60,6 +60,9 @@ jobs:
       - name: 运行前端冒烟测试
         run: python3 tests/smoke.py
 
+      - name: 长会话性能压测
+        run: python3 tests/stress_long_session.py
+
   build:
     name: ${{ matrix.os }} · ${{ matrix.target }}
     needs: [quality, frontend-tests]
