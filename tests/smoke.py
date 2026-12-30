@@ -136,10 +136,11 @@ def test_glass(page):
     page.wait_for_timeout(80)
     check(page.locator('[data-perm="p-other"]').count() == 0, "跨会话授权卡片不串台")
     page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"p-active", sessionID:"ses-active", permission:"Bash"}})})')
-    page.wait_for_timeout(80)
+    page.locator('[data-perm="p-active"]').wait_for(state="visible", timeout=3000)
     check(page.locator('[data-perm="p-active"]').count() == 1, "当前会话授权卡片显示")
+    check(page.locator('[data-perm="p-other"]').count() == 0, "跨会话授权卡片仍然隔离")
     page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.replied", properties:{requestID:"p-active"}})})')
-    page.wait_for_timeout(80)
+    page.locator('[data-perm="p-active"]').wait_for(state="detached", timeout=3000)
     check(page.locator('[data-perm="p-active"]').count() == 0, "授权回复后卡片清除")
 
     # diff 统一 / 并排
@@ -600,6 +601,23 @@ def test_diagnostics_bundle(context):
     p.close()
 
 
+def test_raf_throttled_render(context):
+    print("[rAF 节流下的审批渲染]")
+    page = context.new_page()
+    page.add_init_script(INIT_JS)
+    # 模拟后台/最小化窗口或无头浏览器对 requestAnimationFrame 的节流
+    page.add_init_script(
+        "window.requestAnimationFrame = function(cb){ return setTimeout(function(){ cb(performance.now()); }, 2000); };"
+    )
+    install_routes(page)
+    page.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
+    page.wait_for_timeout(300)
+    page.evaluate('window.__sse.onmessage({data: JSON.stringify({type:"permission.asked", properties:{id:"p-active", sessionID:"ses-active", permission:"Bash"}})})')
+    page.locator('[data-perm="p-active"]').wait_for(state="visible", timeout=1500)
+    check(True, "rAF 被节流时授权卡片仍通过定时器兜底显示")
+    page.close()
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -619,6 +637,7 @@ def main():
             test_file_tree_search(context)
             test_edge_cases(context)
             test_diagnostics_bundle(context)
+            test_raf_throttled_render(context)
             check(not errors, f"无 JS 运行时异常（实际: {errors}）")
         finally:
             browser.close()

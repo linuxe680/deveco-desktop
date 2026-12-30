@@ -272,7 +272,15 @@
   function queueRender() {
     if (state.renderQueued) return;
     state.renderQueued = true;
-    requestAnimationFrame(() => { state.renderQueued = false; renderThread(); updateSlowHint(); });
+    // 后台/最小化窗口或无头环境下 rAF 可能被节流，用短定时器兜底，保证审批卡片及时呈现
+    const flush = () => {
+      if (!state.renderQueued) return;
+      state.renderQueued = false;
+      renderThread();
+      updateSlowHint();
+    };
+    requestAnimationFrame(flush);
+    setTimeout(flush, 32);
   }
 
   function renderWorkspaces() {
