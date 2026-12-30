@@ -277,6 +277,29 @@ pub fn apply_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     apply_mode_with_action(app, mode, None)
 }
 
+/// 按目标界面导航主窗口；`backend_ok` 决定官方模式落到官方页还是诊断页。
+fn navigate_to(
+    app: &AppHandle,
+    mode: &str,
+    action: Option<&str>,
+    backend_ok: bool,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut url = app_url(&state, mode, backend_ok);
+    if mode == "glass" {
+        if let Some(action) = action.filter(|a| !a.is_empty()) {
+            let sep = if url.contains('?') { '&' } else { '?' };
+            url = format!("{url}{sep}action={}", urlencode(action));
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .navigate(Url::parse(&url).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 切换界面；action 非空时透传给玻璃页，用于官方界面自定义快捷键跳转后执行相同动作。
 pub fn apply_mode_with_action(
     app: &AppHandle,
@@ -298,21 +321,22 @@ pub fn apply_mode_with_action(
             s.save();
         }
     }
-    // 冷启动瞬间 status 可能尚未回填，但后端已在 active_port 就绪：再探测一次，避免误跳诊断页
-    let ok = state.backend.status().ok || backend::probe(state.active_port());
-    let mut url = app_url(&state, mode, ok);
-    if mode == "glass" {
-        if let Some(action) = action.filter(|a| !a.is_empty()) {
-            let sep = if url.contains('?') { '&' } else { '?' };
-            url = format!("{url}{sep}action={}", urlencode(action));
-        }
-    }
-    if let Some(window) = app.get_webview_window("main") {
-        window
-            .navigate(Url::parse(&url).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    }
     update_menu_checks(app, mode);
+    if state.backend.status().ok {
+        return navigate_to(app, mode, action, true);
+    }
+    // 冷启动瞬间 status 可能尚未回填，但后端已在 active_port 就绪：再探测一次，避免误跳诊断页。
+    // 探测最长约 1 秒，放到后台线程执行，避免菜单点击时卡住主线程。
+    let app = app.clone();
+    let mode_owned = mode.to_string();
+    let action_owned = action.map(str::to_string);
+    std::thread::spawn(move || {
+        let ok = backend::probe(app.state::<AppState>().active_port());
+        let handle = app.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let _ = navigate_to(&app, &mode_owned, action_owned.as_deref(), ok);
+        });
+    });
     Ok(())
 }
 
@@ -713,6 +737,14 @@ pub fn run() {
                     .min_inner_size(900.0, 600.0)
                     .maximized(true)
                     .initialization_script(script.clone())
+                    // 站外链接（Markdown 与官方界面里的 target="_blank"）交给系统浏览器，
+                    // 不在应用内新开窗口，否则点击后没有任何反应
+                    .on_new_window(|url, _features| {
+                        if matches!(url.scheme(), "http" | "https") {
+                            let _ = platform::open_url(url.as_str());
+                        }
+                        tauri::webview::NewWindowResponse::Deny
+                    })
                     .center();
 
             if let Some(g) = &settings.window {

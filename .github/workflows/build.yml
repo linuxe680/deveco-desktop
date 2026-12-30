@@ -71,10 +71,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS 11 兼容由 MACOSX_DEPLOYMENT_TARGET=11.0 保证（GitHub 已下线 macos-11 runner）
-          - os: macos-13
+          # macOS 11 兼容由 MACOSX_DEPLOYMENT_TARGET=11.0 保证（macos-11/13/14 runner 已陆续下线）
+          - os: macos-15-intel
             target: x86_64-apple-darwin
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
           - os: windows-2022
             target: x86_64-pc-windows-msvc

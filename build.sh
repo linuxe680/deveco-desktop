@@ -26,16 +26,26 @@ done
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$ROOT/src-tauri"
 
+# 本机固定自签证书签名：保持 TCC 授权 cdhash 稳定，避免每次重编译都重新弹权限框。
+# 未显式配置 APPLE_SIGNING_IDENTITY 且本机存在该证书时自动启用，这样 tauri 打包出的
+# .app / .dmg 也是签名状态，而不是只有 linker 的 ad-hoc 签名。
+if [[ "$(uname -s)" == "Darwin" && -z "${APPLE_SIGNING_IDENTITY:-}" ]] \
+  && security find-identity -v -p codesigning 2>/dev/null | grep -q '"DevEco Desktop Local"'; then
+  export APPLE_SIGNING_IDENTITY="DevEco Desktop Local"
+fi
+
 BUILD_OK=1
+# macOS 自带 bash 3.2 在 set -u 下展开空数组会报 unbound variable，
+# 用 ${arr[@]+"${arr[@]}"} 按需展开，保证不带 --bundles 时 ./build.sh 也能直接跑。
 BUNDLE_ARGS=()
 if [[ -n "$BUNDLES" ]]; then BUNDLE_ARGS=(--bundles "$BUNDLES"); fi
 if [[ -n "$TARGET" ]]; then
   echo "==> 构建目标: $TARGET"
-  cargo tauri build --target "$TARGET" "${BUNDLE_ARGS[@]}" || BUILD_OK=0
+  cargo tauri build --target "$TARGET" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} || BUILD_OK=0
   OUT="$ROOT/src-tauri/target/$TARGET/release/bundle"
 else
   echo "==> 构建本机目标"
-  cargo tauri build "${BUNDLE_ARGS[@]}" || BUILD_OK=0
+  cargo tauri build ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} || BUILD_OK=0
   OUT="$ROOT/src-tauri/target/release/bundle"
 fi
 

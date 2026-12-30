@@ -12,11 +12,16 @@
 
 ### 修复
 - 补齐发布合规文件（Apache-2.0 LICENSE、第三方许可声明、CHANGELOG）与 CI 代码签名 / 更新签名占位
+- 修复 `build.sh` 在 macOS 自带 bash 3.2 下展开空数组报 `unbound variable`，导致不带 `--bundles` 时构建直接失败
+- 客户端自检支持 `target/<triple>/release/bundle` 产物路径，CI 上的桌面壳自检不再因找不到二进制而失败
+- 玻璃界面与官方界面里的外链改由系统浏览器打开，修复点击 `target="_blank"` 链接无反应
+- 界面切换时的后端探测移到后台线程执行，避免冷启动阶段点菜单出现最长约 1 秒的卡顿
 - 修复重命名后会话 ID 被查询串污染、隐藏记忆子会话开关失效、主题值未归一化等问题
 - 修复导出 Markdown：非当前会话未拆包后端 `{info, parts}` 导致空正文、长会话被本地缓存裁剪导致历史记录缺失
 - CI 接入长会话性能压测，防止窗口化渲染性能回归
 - 修复后台/最小化窗口或无头浏览器下 `requestAnimationFrame` 被节流导致授权卡片延迟显示的问题，并补 rAF 节流回归测试
 - 修复 CI 与 `build.sh` 向 Tauri CLI 2.13 传无效 `--bundles all` 导致跨平台构建失败的问题
+- 修复 Windows 编译：`platform.rs` 的 Unix 可执行权限判断改为 `#[cfg(not(windows))]` 隔离；CI macOS runner 迁移至 `macos-15-intel` / `macos-15`
 
 ## 0.2.0
 

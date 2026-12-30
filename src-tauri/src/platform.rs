@@ -75,20 +75,20 @@ pub fn legacy_config_dir() -> Option<PathBuf> {
     home_dir().map(|h| h.join(".config").join("deveco-code-desktop"))
 }
 
+#[cfg(windows)]
 fn is_executable(file: &Path) -> bool {
-    if IS_WINDOWS {
-        matches!(
-            file.extension().and_then(|e| e.to_str()),
-            Some("exe" | "cmd" | "bat")
-        )
-    } else {
-        std::fs::metadata(file)
-            .map(|m| {
-                use std::os::unix::fs::PermissionsExt;
-                m.is_file() && m.permissions().mode() & 0o111 != 0
-            })
-            .unwrap_or(false)
-    }
+    matches!(
+        file.extension().and_then(|e| e.to_str()),
+        Some("exe" | "cmd" | "bat")
+    )
+}
+
+#[cfg(not(windows))]
+fn is_executable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 fn find_in_dir(dir: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -422,6 +422,30 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("无法调用 {program}: {e}"))
 }
 
+/// 用系统默认浏览器打开链接；只接受 http/https，避免把页面里的其他 scheme 当命令执行。
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("仅支持 http/https 链接：{url}"));
+    }
+    let mut cmd = if IS_MACOS {
+        Command::new("open")
+    } else if IS_WINDOWS {
+        // rundll32 直接接收 URL 参数，不经过 shell 解析，避免 & 等字符被截断
+        let mut c = Command::new("rundll32.exe");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    cmd.arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开系统浏览器：{e}"))
+}
+
 // ---------------------------------------------------------------------------
 // 进程树终止
 // ---------------------------------------------------------------------------
@@ -667,6 +691,15 @@ mod tests {
             "/__no_such_deveco__"
         };
         assert!(resolve_backend_command(4096, Some(missing)).is_err());
+    }
+
+    #[test]
+    fn open_url_rejects_non_http_schemes() {
+        // 页面里可能出现 file:// 或 javascript: 链接，绝不能交给系统命令执行
+        assert!(open_url("file:///etc/passwd").is_err());
+        assert!(open_url("javascript:alert(1)").is_err());
+        assert!(open_url("mailto:a@b.com").is_err());
+        assert!(open_url("").is_err());
     }
 
     #[cfg(target_os = "macos")]

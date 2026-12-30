@@ -28,6 +28,10 @@ SOCKET = Path("/tmp/com_godlims_deveco_code_desktop_si.sock")
 
 CANDIDATES = [
     ROOT / "src-tauri/target/universal-apple-darwin/release/bundle/macos/DevEco Code.app/Contents/MacOS/deveco-code-desktop",
+    # CI 用 cargo tauri build --target <triple> 构建，产物落在 target/<triple>/release/bundle
+    *sorted((ROOT / "src-tauri/target").glob(
+        "*/release/bundle/macos/DevEco Code.app/Contents/MacOS/deveco-code-desktop"
+    )),
     ROOT / "src-tauri/target/release/bundle/macos/DevEco Code.app/Contents/MacOS/deveco-code-desktop",
     ROOT / "src-tauri/target/release/deveco-code-desktop",
     ROOT / "src-tauri/target/debug/deveco-code-desktop",
@@ -102,8 +106,6 @@ def run_once(client: Path, args, attempt: int) -> tuple[dict, list[str], bool, f
     env["DEVECO_CLIENT_SELFTEST"] = "1"
     if args.prompt:
         env["DEVECO_CLIENT_SELFTEST_PROMPT"] = args.prompt
-    if args.no_backend:
-        env["DEVECO_CLIENT_SELFTEST_NO_BACKEND"] = "1"
     timeout = 35 + (90 if args.prompt else 0)
     print(f"启动真实客户端（第 {attempt} 次）: {client}")
     started = time.time()
@@ -172,7 +174,7 @@ def run_once(client: Path, args, attempt: int) -> tuple[dict, list[str], bool, f
 def main() -> None:
     parser = argparse.ArgumentParser(description="真实 Tauri 客户端端到端自检")
     parser.add_argument("--prompt", help="通过真实对话框发送这条消息并等待回复")
-    parser.add_argument("--no-backend", action="store_true", help="不要求真实后端健康（CI 桌面壳自检）")
+    parser.add_argument("--no-backend", action="store_true", help="不要求真实后端健康（仅放宽断言，用于 CI 桌面壳自检）")
     parser.add_argument("--retries", type=int, default=2, help="对话失败时的最大尝试次数（默认 2）")
     parser.add_argument("--allow-slow", action="store_true", help="上游模型超时仅告警不判失败")
     parser.add_argument("--app", help="指定要自检的客户端二进制路径（如 universal .app 内的可执行文件）")
