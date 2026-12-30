@@ -231,7 +231,7 @@ jobs:
             rel="${f#artifacts/}"
             target="${rel%%/*}"
             cp "$f" "release/${target}-$(basename "$f")"
-          done < <(find artifacts -type f \( \
+          done < <(find artifacts -type f ! -path '*/tools/*' \( \
             -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
             -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \
             -o -name '*.sig' \) -print0)
