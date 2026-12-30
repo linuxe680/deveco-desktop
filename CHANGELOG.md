@@ -22,6 +22,7 @@
 - 修复后台/最小化窗口或无头浏览器下 `requestAnimationFrame` 被节流导致授权卡片延迟显示的问题，并补 rAF 节流回归测试
 - 修复 CI 与 `build.sh` 向 Tauri CLI 2.13 传无效 `--bundles all` 导致跨平台构建失败的问题
 - 修复 Windows 编译：`platform.rs` 的 Unix 可执行权限判断改为 `#[cfg(not(windows))]` 隔离；CI macOS runner 迁移至 `macos-15-intel` / `macos-15`
+- 修复 CI 未配置 Apple 证书时把空字符串传给 `APPLE_CERTIFICATE`，导致 Tauri bundler 误判为需签名并导入空 p12 失败；改为仅在密钥非空时注入环境变量
 
 ## 0.2.0
 
