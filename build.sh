@@ -5,12 +5,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET=""
-BUNDLES="all"
+BUNDLES=""
 NO_INSTALL=0
 
 for arg in "$@"; do
   case "$arg" in
     --target=*) TARGET="${arg#*=}" ;;
+    # Tauri CLI 2.13 起不再接受 --bundles all；省略该参数即构建当前平台全部格式
+    --bundles=all) BUNDLES="" ;;
     --bundles=*) BUNDLES="${arg#*=}" ;;
     --no-install) NO_INSTALL=1 ;;
     -h|--help)
@@ -25,19 +27,21 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cd "$ROOT/src-tauri"
 
 BUILD_OK=1
+BUNDLE_ARGS=()
+if [[ -n "$BUNDLES" ]]; then BUNDLE_ARGS=(--bundles "$BUNDLES"); fi
 if [[ -n "$TARGET" ]]; then
   echo "==> 构建目标: $TARGET"
-  cargo tauri build --target "$TARGET" --bundles "$BUNDLES" || BUILD_OK=0
+  cargo tauri build --target "$TARGET" "${BUNDLE_ARGS[@]}" || BUILD_OK=0
   OUT="$ROOT/src-tauri/target/$TARGET/release/bundle"
 else
   echo "==> 构建本机目标"
-  cargo tauri build --bundles "$BUNDLES" || BUILD_OK=0
+  cargo tauri build "${BUNDLE_ARGS[@]}" || BUILD_OK=0
   OUT="$ROOT/src-tauri/target/release/bundle"
 fi
 
 # Tauri 2.13 的 bundle_dmg.sh 在 macOS 27+ 上会因 hdiutil 输出变化失败；
 # .app 已构建成功时用 hdiutil 兜底生成标准 UDZO 镜像
-if [[ "$BUILD_OK" -eq 0 && "$(uname -s)" == "Darwin" && ( "$BUNDLES" == "all" || "$BUNDLES" == "dmg" ) ]]; then
+if [[ "$BUILD_OK" -eq 0 && "$(uname -s)" == "Darwin" && ( -z "$BUNDLES" || "$BUNDLES" == "dmg" ) ]]; then
   APP_SRC="$OUT/macos/DevEco Code.app"
   if [[ -d "$APP_SRC" ]]; then
     mkdir -p "$OUT/dmg"

@@ -134,7 +134,7 @@ jobs:
 
       - name: Build bundle
         working-directory: src-tauri
-        run: cargo tauri build --target ${{ matrix.target }} --bundles all
+        run: cargo tauri build --target ${{ matrix.target }}
 
       - name: 对 Windows 安装包代码签名（可选）
         if: runner.os == 'Windows' && env.WINDOWS_SIGNING_CERTIFICATE != ''
