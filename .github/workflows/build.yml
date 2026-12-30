@@ -134,11 +134,22 @@ jobs:
           fi
           p12="$RUNNER_TEMP/deveco-signing.p12"
           echo "$APPLE_CERTIFICATE" | base64 --decode > "$p12" 2>/dev/null || rm -f "$p12"
-          # 证书必须是可解码的 PKCS#12 且密码匹配，否则 tauri 会在打包阶段直接失败
-          if [[ -s "$p12" ]] && openssl pkcs12 -in "$p12" -passin "pass:$APPLE_CERTIFICATE_PASSWORD" -nokeys -noout >/dev/null 2>&1; then
-            echo "Apple 签名材料校验通过"
+          # 直接复用 tauri 的实际导入方式校验：OpenSSL 3 默认参数导出的 p12 能被 openssl
+          # 打开，却无法被 macOS 的 security 导入，只会在打包阶段硬失败。
+          kc="$RUNNER_TEMP/deveco-signing.keychain-db"
+          ok=0
+          if [[ -s "$p12" ]]; then
+            security create-keychain -p deveco "$kc" >/dev/null 2>&1 || true
+            security unlock-keychain -p deveco "$kc" >/dev/null 2>&1 || true
+            if security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null 2>&1; then
+              ok=1
+            fi
+            security delete-keychain "$kc" >/dev/null 2>&1 || true
+          fi
+          if [[ "$ok" -eq 1 ]]; then
+            echo "Apple 签名材料可被 security 导入，继续签名构建"
           else
-            echo "::warning::APPLE_CERTIFICATE 无法解码或密码不匹配，已跳过代码签名，产出未签名安装包"
+            echo "::warning::APPLE_CERTIFICATE 无法被 macOS security 导入（格式或密码不匹配），已跳过代码签名，产出未签名安装包"
             {
               echo 'APPLE_CERTIFICATE='
               echo 'APPLE_CERTIFICATE_PASSWORD='
