@@ -125,6 +125,27 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
+      - name: 校验 Apple 签名材料（可选）
+        if: runner.os == 'macOS'
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE" ]]; then
+            echo "未配置 APPLE_CERTIFICATE，本次构建产出未签名安装包"
+            exit 0
+          fi
+          p12="$RUNNER_TEMP/deveco-signing.p12"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$p12" 2>/dev/null || rm -f "$p12"
+          # 证书必须是可解码的 PKCS#12 且密码匹配，否则 tauri 会在打包阶段直接失败
+          if [[ -s "$p12" ]] && openssl pkcs12 -in "$p12" -passin "pass:$APPLE_CERTIFICATE_PASSWORD" -nokeys -noout >/dev/null 2>&1; then
+            echo "Apple 签名材料校验通过"
+          else
+            echo "::warning::APPLE_CERTIFICATE 无法解码或密码不匹配，已跳过代码签名，产出未签名安装包"
+            {
+              echo 'APPLE_CERTIFICATE='
+              echo 'APPLE_CERTIFICATE_PASSWORD='
+              echo 'APPLE_SIGNING_IDENTITY='
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: 准备 Apple 公证密钥（可选）
         if: runner.os == 'macOS' && env.APPLE_API_KEY_P8 != '' && env.APPLE_API_KEY != ''
         run: |
