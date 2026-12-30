@@ -83,23 +83,36 @@ jobs:
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
-      # 以下密钥均为可选：未配置时 Tauri 自动跳过签名/公证，构建出未签名包
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      WINDOWS_SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}
-      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
 
     steps:
       - uses: actions/checkout@v4
+
+      # Tauri bundler 只要 APPLE_CERTIFICATE 存在（哪怕是空串）就会执行 security import 并失败，
+      # 因此可选密钥必须只在非空时注入，不能通过 job env 以空字符串占位。
+      - name: 注入可选签名环境变量（仅非空时）
+        shell: bash
+        run: |
+          set -euo pipefail
+          add_env() {
+            local key="$1"
+            local val="$2"
+            if [[ -n "$val" ]]; then
+              printf '%s<<DEVECO_EOF\n%s\nDEVECO_EOF\n' "$key" "$val" >> "$GITHUB_ENV"
+            fi
+          }
+          add_env APPLE_CERTIFICATE '${{ secrets.APPLE_CERTIFICATE }}'
+          add_env APPLE_CERTIFICATE_PASSWORD '${{ secrets.APPLE_CERTIFICATE_PASSWORD }}'
+          add_env APPLE_SIGNING_IDENTITY '${{ secrets.APPLE_SIGNING_IDENTITY }}'
+          add_env APPLE_API_KEY '${{ secrets.APPLE_API_KEY }}'
+          add_env APPLE_API_ISSUER '${{ secrets.APPLE_API_ISSUER }}'
+          add_env APPLE_API_KEY_P8 '${{ secrets.APPLE_API_KEY_P8 }}'
+          add_env APPLE_ID '${{ secrets.APPLE_ID }}'
+          add_env APPLE_PASSWORD '${{ secrets.APPLE_PASSWORD }}'
+          add_env APPLE_TEAM_ID '${{ secrets.APPLE_TEAM_ID }}'
+          add_env TAURI_SIGNING_PRIVATE_KEY '${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}'
+          add_env TAURI_SIGNING_PRIVATE_KEY_PASSWORD '${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}'
+          add_env WINDOWS_SIGNING_CERTIFICATE '${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}'
+          add_env WINDOWS_SIGNING_PASSWORD '${{ secrets.WINDOWS_SIGNING_PASSWORD }}'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -127,8 +140,9 @@ jobs:
 
       - name: 校验 Apple 签名材料（可选）
         if: runner.os == 'macOS'
+        shell: bash
         run: |
-          if [[ -z "$APPLE_CERTIFICATE" ]]; then
+          if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
             echo "未配置 APPLE_CERTIFICATE，本次构建产出未签名安装包"
             exit 0
           fi
@@ -148,13 +162,10 @@ jobs:
           fi
           if [[ "$ok" -eq 1 ]]; then
             echo "Apple 签名材料可被 security 导入，继续签名构建"
+            echo 'APPLE_SIGNING_VALID=1' >> "$GITHUB_ENV"
           else
             echo "::warning::APPLE_CERTIFICATE 无法被 macOS security 导入（格式或密码不匹配），已跳过代码签名，产出未签名安装包"
-            {
-              echo 'APPLE_CERTIFICATE='
-              echo 'APPLE_CERTIFICATE_PASSWORD='
-              echo 'APPLE_SIGNING_IDENTITY='
-            } >> "$GITHUB_ENV"
+            echo 'APPLE_SIGNING_VALID=0' >> "$GITHUB_ENV"
           fi
 
       - name: 准备 Apple 公证密钥（可选）
@@ -166,7 +177,13 @@ jobs:
 
       - name: Build bundle
         working-directory: src-tauri
-        run: cargo tauri build --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          # GITHUB_ENV 写入空值仍会让 Tauri 认为证书已配置，必须彻底 unset
+          if [[ "${APPLE_SIGNING_VALID:-1}" != "1" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+          fi
+          cargo tauri build --target ${{ matrix.target }}
 
       - name: 对 Windows 安装包代码签名（可选）
         if: runner.os == 'Windows' && env.WINDOWS_SIGNING_CERTIFICATE != ''
