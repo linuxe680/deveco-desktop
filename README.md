@@ -44,7 +44,7 @@ DevEco Code 的跨平台原生桌面壳：Tauri 2（Rust）+ 零依赖静态前�
 
 ```
 deveco-desktop/
-├── LICENSE                     # MIT 许可证
+├── LICENSE                     # Apache-2.0 许可证
 ├── THIRD_PARTY_NOTICES.md      # 随包前端库的第三方许可声明
 ├── CHANGELOG.md                # 更新日志
 ├── build.sh / build.ps1        # macOS/Linux 与 Windows 构建脚本
@@ -178,4 +178,4 @@ CI 通过 GitHub Actions Secrets 透传 Tauri 原生签名环境变量，**未�
 
 ## 许可证
 
-本项目采用 [MIT](LICENSE) 许可证。随包分发的前端库许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目采用 [Apache-2.0](LICENSE) 许可证。随包分发的前端库许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
