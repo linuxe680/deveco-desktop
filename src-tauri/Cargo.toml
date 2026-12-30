@@ -1,6 +1,6 @@
 [package]
 name = "deveco-code-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Cross-platform native desktop shell for DevEco Code (macOS 11+, Windows 10/11, Linux)"
 authors = ["godlims"]
 edition = "2021"

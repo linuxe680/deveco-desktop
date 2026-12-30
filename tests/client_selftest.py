@@ -27,6 +27,7 @@ REPORT = CONFIG_DIR / "selftest.json"
 SOCKET = Path("/tmp/com_godlims_deveco_code_desktop_si.sock")
 
 CANDIDATES = [
+    ROOT / "src-tauri/target/universal-apple-darwin/release/bundle/macos/DevEco Code.app/Contents/MacOS/deveco-code-desktop",
     ROOT / "src-tauri/target/release/bundle/macos/DevEco Code.app/Contents/MacOS/deveco-code-desktop",
     ROOT / "src-tauri/target/release/deveco-code-desktop",
     ROOT / "src-tauri/target/debug/deveco-code-desktop",
@@ -35,7 +36,12 @@ CANDIDATES = [
 DIALOG_CHECKS = {"对话框点击发送", "用户消息已渲染", "收到 assistant 回复"}
 
 
-def find_client() -> Path:
+def find_client(explicit: str | None = None) -> Path:
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        if not p.is_file():
+            raise SystemExit(f"未找到指定客户端: {p}")
+        return p
     for c in CANDIDATES:
         if c.is_file():
             return c
@@ -169,13 +175,14 @@ def main() -> None:
     parser.add_argument("--no-backend", action="store_true", help="不要求真实后端健康（CI 桌面壳自检）")
     parser.add_argument("--retries", type=int, default=2, help="对话失败时的最大尝试次数（默认 2）")
     parser.add_argument("--allow-slow", action="store_true", help="上游模型超时仅告警不判失败")
+    parser.add_argument("--app", help="指定要自检的客户端二进制路径（如 universal .app 内的可执行文件）")
     args = parser.parse_args()
     if args.prompt and args.no_backend:
         parser.error("--prompt 与 --no-backend 不能同时使用")
     if args.retries < 1:
         parser.error("--retries 必须 >= 1")
 
-    client = find_client()
+    client = find_client(args.app)
     attempts = args.retries if args.prompt else 1
     last_failed = []
     for attempt in range(1, attempts + 1):

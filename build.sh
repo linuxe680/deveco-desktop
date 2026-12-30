@@ -24,14 +24,40 @@ done
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$ROOT/src-tauri"
 
+BUILD_OK=1
 if [[ -n "$TARGET" ]]; then
   echo "==> 构建目标: $TARGET"
-  cargo tauri build --target "$TARGET" --bundles "$BUNDLES"
+  cargo tauri build --target "$TARGET" --bundles "$BUNDLES" || BUILD_OK=0
   OUT="$ROOT/src-tauri/target/$TARGET/release/bundle"
 else
   echo "==> 构建本机目标"
-  cargo tauri build --bundles "$BUNDLES"
+  cargo tauri build --bundles "$BUNDLES" || BUILD_OK=0
   OUT="$ROOT/src-tauri/target/release/bundle"
+fi
+
+# Tauri 2.13 的 bundle_dmg.sh 在 macOS 27+ 上会因 hdiutil 输出变化失败；
+# .app 已构建成功时用 hdiutil 兜底生成标准 UDZO 镜像
+if [[ "$BUILD_OK" -eq 0 && "$(uname -s)" == "Darwin" && ( "$BUNDLES" == "all" || "$BUNDLES" == "dmg" ) ]]; then
+  APP_SRC="$OUT/macos/DevEco Code.app"
+  if [[ -d "$APP_SRC" ]]; then
+    mkdir -p "$OUT/dmg"
+    rm -f "$OUT/dmg"/rw.*.dmg "$OUT/macos"/rw.*.dmg
+    if ! compgen -G "$OUT/dmg"/*.dmg >/dev/null; then
+      echo "==> Tauri dmg 打包失败，使用 hdiutil 兜底" >&2
+      if security find-identity -v -p codesigning 2>/dev/null | grep -q '"DevEco Desktop Local"'; then
+        codesign --force --deep --sign "DevEco Desktop Local" "$APP_SRC"
+      fi
+      VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/src-tauri/Cargo.toml" | head -1)"
+      if [[ -n "$TARGET" ]]; then ARCH_TAG="${TARGET%%-*}"; else ARCH_TAG="$(uname -m)"; fi
+      DMG="$OUT/dmg/DevEco Code_${VERSION}_${ARCH_TAG}.dmg"
+      hdiutil create -srcfolder "$APP_SRC" -volname "DevEco Code" -format UDZO -ov "$DMG"
+      hdiutil verify "$DMG"
+    fi
+    BUILD_OK=1
+  fi
+fi
+if [[ "$BUILD_OK" -eq 0 ]]; then
+  exit 1
 fi
 
 if [[ "$(uname -s)" == "Darwin" && "$NO_INSTALL" -eq 0 && -z "$TARGET" ]]; then

@@ -90,7 +90,12 @@ cd src-tauri && cargo tauri dev
 # 4. 构建安装包
 ./build.sh            # macOS / Linux；加 --no-install 跳过复制到 /Applications
 ./build.ps1           # Windows
+
+# macOS 11~15 通用安装包（同时含 x86_64 与 arm64，输出 universal .dmg）
+./build.sh --target=universal-apple-darwin --bundles=dmg --no-install
 ```
+
+macOS 11~15 兼容：`tauri.conf.json` 的 `minimumSystemVersion` 与 `MACOSX_DEPLOYMENT_TARGET` 均为 `11.0`，生成的 `.app` 与 `.dmg` 为 universal 二进制（`x86_64` + `arm64`），Intel 与 Apple Silicon 均可直接安装。本地构建的 dmg 使用自签证书签名但未经 Apple 公证；若经浏览器下载带 quarantine 属性，首次打开需右键 →「打开」，正式分发需配置下方 Apple Developer 签名与公证 Secrets。
 
 Linux 需要系统依赖：
 
@@ -136,6 +141,8 @@ python3 tests/smoke.py
 python3 tests/client_selftest.py --prompt "请只回复两个字：通过"
 # CI 桌面壳自检：不要求真实后端，验证窗口 / IPC / CSP / 权限
 python3 tests/client_selftest.py --no-backend
+# 自检指定客户端（如 universal .app 内的可执行文件）
+python3 tests/client_selftest.py --no-backend --app "src-tauri/target/universal-apple-darwin/release/bundle/macos/DevEco Code.app/Contents/MacOS/deveco-code-desktop"
 # macOS 单实例唯一性压力测试
 python3 tests/single_instance.py
 # 长会话性能压测（1000 条消息 + 200 次 SSE 增量）

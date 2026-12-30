@@ -1,6 +1,7 @@
 # Rust / Tauri 构建产物
 src-tauri/target/
 src-tauri/gen/
+dist/
 
 # macOS
 .DS_Store

@@ -31,7 +31,7 @@ MEMORY_SUBAGENT_SESSION = {
     "time": {"updated": 99999999999999},
 }
 STATUS = {
-    "platform": "macOS", "version": "0.2.0", "ui_mode": "glass", "port": 4096,
+    "platform": "macOS", "version": "0.2.1", "ui_mode": "glass", "port": 4096,
     "backend": {
         "ok": False, "owned": False, "port": 4096,
         "command": "node deveco serve --port 4096", "log_path": "/tmp/backend.log",
@@ -126,7 +126,7 @@ def test_glass(page):
     page.goto((FRONTEND / "glass.html").as_uri() + "?port=4096")
     page.wait_for_timeout(400)
 
-    check(page.text_content("#app-version") == "v0.2.0", "版本号从 get_status 同步")
+    check(page.text_content("#app-version") == "v0.2.1", "版本号从 get_status 同步")
     check(page.locator("#session-list .session-item").count() == 1, "会话列表加载")
     check("记忆整合" not in page.inner_text("#session-list"), "隐藏记忆插件自动派生子会话")
     check(page.locator("#btn-account.authed").count() == 1, "顶栏显示 HUAWEI ID 已登录状态")
@@ -180,7 +180,7 @@ def test_glass(page):
     calls = page.evaluate("window.__invokes.filter(x => x.cmd === 'set_font_prefs')")
     check(bool(calls) and calls[-1]["args"]["uiFont"] == "JetBrains Mono", "字体偏好调用 set_font_prefs")
     page.click("#btn-version-info")
-    check("DevEco Code v0.2.0" in page.inner_text("#sv2-toast"), "版本信息按钮展示真实版本")
+    check("DevEco Code v0.2.1" in page.inner_text("#sv2-toast"), "版本信息按钮展示真实版本")
 
     # 自定义快捷键同步到 Rust
     page.click('[data-tab="shortcuts"]')
